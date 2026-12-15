@@ -1,0 +1,10 @@
+#编译输出与缓存
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.pdb
+
+# 排除所有DLL(成品改走 GitHub Releases 分发,避免仓库臃肿或游戏 DLL 版权问题)
+*.dll
