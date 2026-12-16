@@ -1,4 +1,5 @@
 using Sdk;
+using StudentAgeDebugMod.Core;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
@@ -64,9 +65,40 @@ namespace StudentAgeDebugMod.UI
 
         public void SyncBlockers(bool showMain, Rect mainRect, bool showHud, Rect hudRect, float uiScale)
         {
-            EnsureCreated();
-            SyncOne(_mainBlockerRect, showMain, mainRect, uiScale);
-            SyncOne(_hudBlockerRect, showHud, hudRect, uiScale);
+            try
+            {
+                if (!showMain && !showHud)
+                {
+                    DisableAllPanels();
+                    return;
+                }
+                EnsureCreated();
+                SyncOne(_mainBlockerRect, showMain, mainRect, uiScale);
+                SyncOne(_hudBlockerRect, showHud, hudRect, uiScale);
+            }
+            catch
+            {
+                DisableAllPanels();
+            }
+        }
+
+        public void DisableAllPanels()
+        {
+            try
+            {
+                if (_mainBlockerRect != null && _mainBlockerRect.gameObject.activeSelf)
+                    _mainBlockerRect.gameObject.SetActive(false);
+                if (_hudBlockerRect != null && _hudBlockerRect.gameObject.activeSelf)
+                    _hudBlockerRect.gameObject.SetActive(false);
+            }
+            catch { }
+        }
+
+        public void ForceReset()
+        {
+            ReleaseKeyboardLock();
+            if (!ModState.ShowMainMenu && !ModState.ShowMonitorHud)
+                DisableAllPanels();
         }
 
         private static void SyncOne(RectTransform rt, bool active, Rect logicalRect, float uiScale)

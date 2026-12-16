@@ -305,7 +305,10 @@ namespace StudentAgeDebugMod.Core
 
                 AudioMgrEx.StopAllMusic();
                 try { DNDCtrl.Ins?.Clear(); } catch { }
+                // 关闭全部视图前先安全回收顶栏 Live2D，避免 Destroy(TopView) 后遗留悬空 CubismModel
+                try { GameActions.ResetTopViewL2DIfPresent(); } catch { }
                 UIMgr.CloseAllView();
+                UIMgr.OpenView<LoadingView>(UILayerType.None, null, new object[] { 1f });
                 Singleton<ToastCtrl>.Ins?.Clear();
 
                 bool ok = SaveMgrEx.Load(_isGlobal: false, SnapshotDir, fileName);
@@ -330,6 +333,11 @@ namespace StudentAgeDebugMod.Core
                         Singleton<ToastCtrl>.Ins.Start();
                         Singleton<ProfileMgr>.Ins.GetEndingData().CheckJobUnlock();
                         Singleton<ProfileMgr>.Ins.HonorEnableWhenLoadGame();
+                        // 回档重建后延时校验一次主界面与 ActionView 状态，防止异步加载竞态残留半初始化态
+                        Singleton<TimerMgr>.Ins.FrameDelay(() =>
+                        {
+                            try { GameActions.EnsureMainAndTopViewHealthy(); } catch { }
+                        }, 3);
                         ModState.SetStatus($"快照回档成功 -> {label}（当前 R{Singleton<RoundMgr>.Ins.GetRound()}）", source: "快照");
                     }
                     catch (Exception rebuildEx)

@@ -8,6 +8,7 @@ using Effect;
 using GenUI.Common;
 using GenUI.MiniGame;
 using HarmonyLib;
+using Increase;
 using MiniGame.Exam;
 using Sdk;
 using Sdk.PlatformAPI;
@@ -125,7 +126,19 @@ namespace StudentAgeDebugMod.Core
                 typeof(ModHarmonyPatches.Patch_Trace_RunEffectorList),
                 typeof(ModHarmonyPatches.Patch_Trace_RunEffectorSingle),
                 typeof(ModHarmonyPatches.Patch_Trace_AddEvtSaveData),
-                typeof(ModHarmonyPatches.Patch_Trace_RoleUpdateAttr)
+                typeof(ModHarmonyPatches.Patch_Trace_RoleUpdateAttr),
+                // 考场棋盘 X-Ray 分值同步 & 考场步数无限拦截
+                typeof(ModHarmonyPatches.Patch_Exam1_SetCellState),
+                typeof(ModHarmonyPatches.Patch_Exam2_SetCellState),
+                typeof(ModHarmonyPatches.Patch_Exam1_OnClickCell),
+                typeof(ModHarmonyPatches.Patch_Exam2_OnClickCell),
+                // IncreaserOther.OnGetSelfValue 空引用防护（修复 case 3003 恋人 Role 为空 / case 229 无陌生人列表等导致三维增益与推理社活动结算 NRE）
+                typeof(ModHarmonyPatches.Patch_IncreaserOther_OnGetSelfValue),
+                // Live2D / TopView / ActionView 生命周期空引用防护（彻底根治读档/回档后 L2DModel.SetUrl 崩溃、僵尸 TopView、顶栏消失与家具交互 NRE）
+                typeof(ModHarmonyPatches.Patch_L2DModel_SetUrl),
+                typeof(ModHarmonyPatches.Patch_TopView_Refresh),
+                typeof(ModHarmonyPatches.Patch_ActionView_Show),
+                typeof(ModHarmonyPatches.Patch_ActionView_HideAll)
             };
 
             int okCount = 0;
@@ -962,6 +975,177 @@ namespace StudentAgeDebugMod.Core
             {
                 if (!ModState.InfiniteExamSteps) return;
                 Phase3Actions.OnExamClickCellPostfix(__instance, isExam2: true);
+            }
+        }
+
+        // =====================================================================
+        // IncreaserOther.OnGetSelfValue 空引用兜底防护：
+        // 防止全价值观/全探索点亮后，case 3003 (GetRole(loverId)==null)、case 208/211/212/215/3101 (NPC Role 为空)
+        // 或 case 229 (GetRelationship(0)==null) 在计算三维(1/2/4)加成或推理社大型活动结算时抛出 NullReferenceException
+        // =====================================================================
+
+        [HarmonyPatch(typeof(IncreaserOther), "OnGetSelfValue")]
+        internal static class Patch_IncreaserOther_OnGetSelfValue
+        {
+            private static Exception Finalizer(Exception __exception, IncreaserOther __instance, ref float __result)
+            {
+                if (__exception is NullReferenceException)
+                {
+                    __result = 0f;
+                    return null;
+                }
+                return __exception;
+            }
+        }
+
+        // =====================================================================
+        // Live2D / TopView / ActionView 生命周期空引用防护：
+        // 1. L2DModel.SetUrl：当宿主 GameObject 已销毁时直接跳过；当 url 相同且 !IsLoading 但 model 已被 Unity 销毁时，
+        //    清空 url/loadState 与缓存组件引用使其重新加载，彻底杜绝 Component.get_gameObject NullReferenceException。
+        // 2. TopView.Refresh：拦截已被销毁却仍挂在 EventMgr(10001/4001/4002) 上的僵尸 TopView，自动卸载监听并跳过，
+        //    防止其抛出异常打断正常 TopView.Refresh 与 MainView.OnOpen。
+        // 3. ActionView.Show / HideAll：防止异步子视图尚未完成 InitUI（canvasgroup_content/group_study 为空）时抛出 NRE。
+        // =====================================================================
+
+        internal static void ResetBrokenL2DModelState(L2DModel l2d)
+        {
+            if (l2d == null) return;
+            try
+            {
+                FiL2DUrl?.SetValue(l2d, null);
+                FiL2DModel?.SetValue(l2d, null);
+                FiL2DLoadState?.SetValue(l2d, 0);
+                FiL2DRenderCheckIdx?.SetValue(l2d, -1);
+                FiL2DAnimator?.SetValue(l2d, null);
+                FiL2DMotionCtrl?.SetValue(l2d, null);
+                FiL2DRenderCtrl?.SetValue(l2d, null);
+                FiL2DBlend?.SetValue(l2d, null);
+                FiL2DExpressionCtrl?.SetValue(l2d, null);
+                FiL2DLookCtrl?.SetValue(l2d, null);
+                FiL2DRaycaster?.SetValue(l2d, null);
+                FiL2DParmStore?.SetValue(l2d, null);
+            }
+            catch { }
+        }
+
+        internal static readonly FieldInfo FiL2DUrl = AccessTools.Field(typeof(L2DModel), "<url>k__BackingField");
+        internal static readonly FieldInfo FiL2DModel = AccessTools.Field(typeof(L2DModel), "<model>k__BackingField");
+        internal static readonly FieldInfo FiL2DLoadState = AccessTools.Field(typeof(L2DModel), "loadState");
+        internal static readonly FieldInfo FiL2DRenderCheckIdx = AccessTools.Field(typeof(L2DModel), "renderCheckIdx");
+        internal static readonly FieldInfo FiL2DAnimator = AccessTools.Field(typeof(L2DModel), "animator");
+        internal static readonly FieldInfo FiL2DMotionCtrl = AccessTools.Field(typeof(L2DModel), "motionCtrl");
+        internal static readonly FieldInfo FiL2DRenderCtrl = AccessTools.Field(typeof(L2DModel), "renderCtrl");
+        internal static readonly FieldInfo FiL2DBlend = AccessTools.Field(typeof(L2DModel), "blend");
+        internal static readonly FieldInfo FiL2DExpressionCtrl = AccessTools.Field(typeof(L2DModel), "expressionCtrl");
+        internal static readonly FieldInfo FiL2DLookCtrl = AccessTools.Field(typeof(L2DModel), "lookCtrl");
+        internal static readonly FieldInfo FiL2DRaycaster = AccessTools.Field(typeof(L2DModel), "raycaster");
+        internal static readonly FieldInfo FiL2DParmStore = AccessTools.Field(typeof(L2DModel), "parmStore");
+        internal static readonly FieldInfo FiActionCurShowGroup = AccessTools.Field(typeof(View.TheAction.ActionView), "curShowGroup");
+        internal static readonly FieldInfo FiActionPhoneView = AccessTools.Field(typeof(View.TheAction.ActionView), "phoneView");
+
+        internal static bool IsL2DModelAlive(L2DModel l2d)
+        {
+            if (l2d == null || FiL2DModel == null) return false;
+            try
+            {
+                UnityEngine.Object modelObj = FiL2DModel.GetValue(l2d) as UnityEngine.Object;
+                return modelObj != null;
+            }
+            catch { return false; }
+        }
+
+        [HarmonyPatch(typeof(L2DModel), nameof(L2DModel.SetUrl))]
+        internal static class Patch_L2DModel_SetUrl
+        {
+            private static bool Prefix(L2DModel __instance, string _url)
+            {
+                if (__instance == null || string.IsNullOrEmpty(_url))
+                    return true;
+
+                // 宿主 GameObject 已被销毁（僵尸视图）：直接拦截，避免后续操作已销毁 Transform/Component
+                if (__instance.gameObject == null || __instance.transform == null)
+                    return false;
+
+                // 当目标 url 与缓存 url 相同且不处于加载中（loadState != 1），但底层 CubismModel 已被 Unity 销毁（model == null）时，
+                // 清空缓存状态，让原生 SetUrl 自然走入重新加载分支而非在 model.gameObject 上崩溃
+                int loadState = FiL2DLoadState != null ? (int)FiL2DLoadState.GetValue(__instance) : 0;
+                if (!IsL2DModelAlive(__instance) && !string.IsNullOrEmpty(__instance.url) && loadState != 1)
+                {
+                    ResetBrokenL2DModelState(__instance);
+                }
+
+                return true;
+            }
+        }
+
+        [HarmonyPatch(typeof(View.Main.TopView), nameof(View.Main.TopView.Refresh))]
+        internal static class Patch_TopView_Refresh
+        {
+            private static bool Prefix(View.Main.TopView __instance)
+            {
+                if (__instance == null)
+                    return false;
+
+                if (__instance.gameObject == null || __instance.group_top == null)
+                {
+                    try { __instance.RemoveAllListener(); } catch { }
+                    return false;
+                }
+
+                return true;
+            }
+        }
+
+        [HarmonyPatch(typeof(View.TheAction.ActionView), nameof(View.TheAction.ActionView.Show), new Type[] { typeof(int) })]
+        internal static class Patch_ActionView_Show
+        {
+            private static bool Prefix(View.TheAction.ActionView __instance, int _group)
+            {
+                if (__instance == null)
+                    return false;
+
+                if (__instance.gameObject == null || __instance.group_study == null || __instance.group_content == null)
+                {
+                    try
+                    {
+                        if (__instance.viewState == ViewState.Init || __instance.viewState == ViewState.Closed)
+                            __instance.Show();
+                    }
+                    catch { }
+                    ModState.Log?.LogWarning($"[UI防护] 拦截到未就绪的 ActionView.Show({_group})（viewState={__instance.viewState}），已触发重新加载并避免 NRE");
+                    return false;
+                }
+
+                return true;
+            }
+        }
+
+        [HarmonyPatch(typeof(View.TheAction.ActionView), nameof(View.TheAction.ActionView.HideAll))]
+        internal static class Patch_ActionView_HideAll
+        {
+            private static bool Prefix(View.TheAction.ActionView __instance, ref bool __result)
+            {
+                if (__instance == null)
+                {
+                    __result = true;
+                    return false;
+                }
+
+                if (__instance.gameObject == null || __instance.canvasgroup_content == null || __instance.group_content == null)
+                {
+                    try { FiActionCurShowGroup?.SetValue(__instance, -1); } catch { }
+                    __result = true;
+                    return false;
+                }
+
+                // 防止 curShowGroup == 46 但 phoneView 为 null 时触发 phoneView.Back() 空引用
+                int curGroup = FiActionCurShowGroup != null ? (int)FiActionCurShowGroup.GetValue(__instance) : -1;
+                if (curGroup == 46 && FiActionPhoneView != null && FiActionPhoneView.GetValue(__instance) == null)
+                {
+                    try { FiActionCurShowGroup?.SetValue(__instance, -2); } catch { }
+                }
+
+                return true;
             }
         }
     }

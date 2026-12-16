@@ -33,12 +33,23 @@ namespace StudentAgeDebugMod.Core
 
         public static string SandboxSaveDir => Path.Combine(Application.persistentDataPath, "DebugSandboxSaves");
 
+        // 默认与边界窗口尺寸常数
+        public const float DefaultWindowWidth = 1040f;
+        public const float DefaultWindowHeight = 720f;
+        public const float MinWindowWidth = 860f;
+        public const float MinWindowHeight = 520f;
+        public const float DefaultMiddlePaneRatio = 0.36f;
+
         // BepInEx 配置项
         public static ConfigEntry<KeyCode> MenuHotkey { get; internal set; }
         public static ConfigEntry<KeyCode> HudHotkey { get; internal set; }
         public static ConfigEntry<bool> DefaultSandboxOnStart { get; internal set; }
         public static ConfigEntry<bool> ShowHudOnStart { get; internal set; }
         public static ConfigEntry<float> UiScaleConfig { get; internal set; }
+        public static ConfigEntry<bool> AutoHideMenuDuringStoryConfig { get; internal set; }
+        public static ConfigEntry<float> CustomWindowWidthConfig { get; internal set; }
+        public static ConfigEntry<float> CustomWindowHeightConfig { get; internal set; }
+        public static ConfigEntry<float> MiddlePaneRatioConfig { get; internal set; }
 
         // 缩放比例 (1.0 / 1.15 / 1.3)
         public static float UiScale
@@ -49,6 +60,75 @@ namespace StudentAgeDebugMod.Core
                 float clamped = Mathf.Clamp(value, 1.0f, 1.3f);
                 if (UiScaleConfig != null) UiScaleConfig.Value = clamped;
             }
+        }
+
+        // 剧情/对话/CG/热线进行时自动隐藏主控制台，彻底结束后自动恢复弹出（默认 true，持久化写入 BepInEx 配置）
+        private static bool _autoHideMenuDuringStory = true;
+        public static bool AutoHideMenuDuringStory
+        {
+            get => AutoHideMenuDuringStoryConfig != null ? AutoHideMenuDuringStoryConfig.Value : _autoHideMenuDuringStory;
+            set
+            {
+                _autoHideMenuDuringStory = value;
+                if (AutoHideMenuDuringStoryConfig != null) AutoHideMenuDuringStoryConfig.Value = value;
+                if (!value)
+                {
+                    WasMenuOpenBeforeStory = false;
+                    StoryEndIdleTimer = 0f;
+                }
+            }
+        }
+
+        // 剧情自动隐藏/回弹状态机运行态（不写入配置文件）
+        public static bool WasMenuOpenBeforeStory { get; set; }
+        public static float StoryEndIdleTimer { get; set; }
+
+        // 主窗口自定义宽高与中栏比例（拖拽期间仅更新内存态，松手后 CommitLayoutConfig 写盘）
+        private static float _customWindowWidth = DefaultWindowWidth;
+        private static float _customWindowHeight = DefaultWindowHeight;
+        private static float _middlePaneRatio = DefaultMiddlePaneRatio;
+
+        public static float CustomWindowWidth
+        {
+            get => Mathf.Clamp(_customWindowWidth, MinWindowWidth, 3840f);
+            set => _customWindowWidth = Mathf.Clamp(value, MinWindowWidth, 3840f);
+        }
+
+        public static float CustomWindowHeight
+        {
+            get => Mathf.Clamp(_customWindowHeight, MinWindowHeight, 2160f);
+            set => _customWindowHeight = Mathf.Clamp(value, MinWindowHeight, 2160f);
+        }
+
+        public static float MiddlePaneRatio
+        {
+            get => Mathf.Clamp(_middlePaneRatio, 0.20f, 0.72f);
+            set => _middlePaneRatio = Mathf.Clamp(value, 0.20f, 0.72f);
+        }
+
+        public static void LoadLayoutFromConfig()
+        {
+            if (CustomWindowWidthConfig != null)
+                _customWindowWidth = Mathf.Clamp(CustomWindowWidthConfig.Value, MinWindowWidth, 3840f);
+            if (CustomWindowHeightConfig != null)
+                _customWindowHeight = Mathf.Clamp(CustomWindowHeightConfig.Value, MinWindowHeight, 2160f);
+            if (MiddlePaneRatioConfig != null)
+                _middlePaneRatio = Mathf.Clamp(MiddlePaneRatioConfig.Value, 0.20f, 0.72f);
+        }
+
+        public static void CommitLayoutConfig()
+        {
+            if (CustomWindowWidthConfig != null) CustomWindowWidthConfig.Value = CustomWindowWidth;
+            if (CustomWindowHeightConfig != null) CustomWindowHeightConfig.Value = CustomWindowHeight;
+            if (MiddlePaneRatioConfig != null) MiddlePaneRatioConfig.Value = MiddlePaneRatio;
+        }
+
+        public static void ResetWindowLayoutToDefault()
+        {
+            CustomWindowWidth = DefaultWindowWidth;
+            CustomWindowHeight = DefaultWindowHeight;
+            MiddlePaneRatio = DefaultMiddlePaneRatio;
+            CommitLayoutConfig();
         }
 
         // 窗口可见状态

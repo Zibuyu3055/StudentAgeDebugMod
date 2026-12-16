@@ -151,6 +151,7 @@ namespace StudentAgeDebugMod.Core
 
         public static void TickExamXRay(bool forceRepaint = false)
         {
+            if (!GameActions.IsInGame()) return;
             try
             {
                 ExamMiniGameView v1 = UIMgr.GetOpeningView<ExamMiniGameView>();
@@ -1339,6 +1340,30 @@ namespace StudentAgeDebugMod.Core
             }
         }
 
+        public static void RemoveRoleFromMap(int roleId, int mapId)
+        {
+            if (!GameActions.IsInGame()) { ModState.SetStatus("请先进入游戏对局", isError: true); return; }
+            try
+            {
+                MapData mapData = Singleton<FuncMgr>.Ins?.GetMapData();
+                if (mapData == null)
+                {
+                    ModState.SetStatus("未获取到 MapData 容器", isError: true, source: "地图");
+                    return;
+                }
+                int curMapId = mapData.GetMapByNpc(roleId);
+                int displayMapId = mapId > 0 ? mapId : curMapId;
+                mapData.RemoveNpcFromMap(roleId);
+                EventMgr.Send(7002);
+                EventMgr.Send(7001, arg: true);
+                ModState.SetStatus($"已将 [{roleId}] {GameActions.GetNpcName(roleId)} 移出「{GetMapName(displayMapId)}」", source: "地图");
+            }
+            catch (Exception ex)
+            {
+                ModState.SetStatus("移出地图失败: " + ex.Message, isError: true, source: "地图");
+            }
+        }
+
         public static void UnlockAllMapScenes()
         {
             if (!GameActions.IsInGame()) { ModState.SetStatus("请先进入游戏对局", isError: true); return; }
@@ -1416,25 +1441,58 @@ namespace StudentAgeDebugMod.Core
         // 5. [初阳 DLC] 推理社大型活动 / 线索传闻 / 角色隐藏数值 (#7)
         // =====================================================================
 
+        private static Exception UnwrapException(Exception ex)
+        {
+            while (ex is TargetInvocationException tie && tie.InnerException != null)
+                ex = tie.InnerException;
+            return ex;
+        }
+
+        private static void EnsureClubBigActivityContainerReady(ClubData club)
+        {
+            if (club == null) return;
+            if (club.departments == null || club.departments.Length < 5)
+                club.departments = new ClubDepartmentData[5];
+            if (club.bigActivityStepProgress == null || club.bigActivityStepProgress.Length < 3)
+                club.bigActivityStepProgress = new float[3];
+            if (club.historyBigActivity == null)
+                club.historyBigActivity = new List<int>();
+        }
+
         public static void StartClubBigActivity(int activityId)
         {
             if (!GameActions.IsInGame()) { ModState.SetStatus("请先进入游戏对局", isError: true); return; }
             try
             {
+                if (Cfg.ClubActivityCfgMap == null || !Cfg.ClubActivityCfgMap.TryGetValue(activityId, out ClubActivityCfg cfg) || cfg == null)
+                {
+                    ModState.SetStatus($"未在 ClubActivityCfgMap 找到大型活动 #{activityId}", isError: true, source: "推理社");
+                    return;
+                }
+
                 ClubData club = Singleton<RoleMgr>.Ins.GetClubData();
+                if (club == null)
+                {
+                    ModState.SetStatus("未获取到 ClubData 容器", isError: true, source: "推理社");
+                    return;
+                }
+
+                EnsureClubBigActivityContainerReady(club);
+                // 复刻 ClubData.SetBigActivity 核心写入逻辑（免消耗），并清理同 ID 历史完结标记方便重复测试
+                club.historyBigActivity.Remove(activityId);
                 club.curBigActivity = activityId;
                 club.bigActivityStepIdx = 0;
-                if (club.bigActivityStepProgress == null || club.bigActivityStepProgress.Length < 3)
-                    club.bigActivityStepProgress = new float[3];
                 for (int i = 0; i < club.bigActivityStepProgress.Length; i++)
                     club.bigActivityStepProgress[i] = 0f;
 
                 EventMgr.Send(28001);
-                string name = (Cfg.ClubActivityCfgMap != null && Cfg.ClubActivityCfgMap.TryGetValue(activityId, out ClubActivityCfg c)) ? c.name : $"活动#{activityId}";
-                ModState.SetStatus($"[推理社] 已免消耗立项大型活动 [{activityId}] {name}", source: "推理社");
+                EventMgr.Send(105);
+                ModState.SetStatus($"[推理社] 已免消耗立项大型活动 [{activityId}] {cfg.name}", source: "推理社");
             }
-            catch (Exception ex)
+            catch (Exception rawEx)
             {
+                Exception ex = UnwrapException(rawEx);
+                ModState.Log?.LogError($"[推理社][StartClubBigActivity({activityId})] {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
                 ModState.SetStatus("立项大型活动失败: " + ex.Message, isError: true, source: "推理社");
             }
         }
@@ -1442,20 +1500,28 @@ namespace StudentAgeDebugMod.Core
         public static void MaxClubBigActivityProgress()
         {
             if (!GameActions.IsInGame()) { ModState.SetStatus("请先进入游戏对局", isError: true); return; }
-            ClubData club = Singleton<RoleMgr>.Ins.GetClubData();
-            if (club.curBigActivity <= 0)
+            try
             {
-                ModState.SetStatus("当前尚未立项任何推理社大型活动", isError: true, source: "推理社");
-                return;
+                ClubData club = Singleton<RoleMgr>.Ins.GetClubData();
+                if (club == null || club.curBigActivity <= 0)
+                {
+                    ModState.SetStatus("当前尚未立项任何推理社大型活动", isError: true, source: "推理社");
+                    return;
+                }
+                EnsureClubBigActivityContainerReady(club);
+                club.bigActivityStepProgress[0] = 1f;
+                club.bigActivityStepProgress[1] = 1f;
+                club.bigActivityStepProgress[2] = 1f;
+                club.bigActivityStepIdx = 3;
+                EventMgr.Send(28001);
+                ModState.SetStatus($"[推理社] 大型活动 #{club.curBigActivity} 三阶段进度已全部拉满 (100% / Step=3)", source: "推理社");
             }
-            if (club.bigActivityStepProgress == null || club.bigActivityStepProgress.Length < 3)
-                club.bigActivityStepProgress = new float[3];
-            club.bigActivityStepProgress[0] = 1f;
-            club.bigActivityStepProgress[1] = 1f;
-            club.bigActivityStepProgress[2] = 1f;
-            club.bigActivityStepIdx = 3;
-            EventMgr.Send(28001);
-            ModState.SetStatus($"[推理社] 大型活动 #{club.curBigActivity} 三阶段进度已全部拉满 (100% / Step=3)", source: "推理社");
+            catch (Exception rawEx)
+            {
+                Exception ex = UnwrapException(rawEx);
+                ModState.Log?.LogError($"[推理社][MaxClubBigActivityProgress] {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
+                ModState.SetStatus("拉满大型活动进度失败: " + ex.Message, isError: true, source: "推理社");
+            }
         }
 
         public static void FinishClubBigActivityNow()
@@ -1464,18 +1530,87 @@ namespace StudentAgeDebugMod.Core
             try
             {
                 ClubData club = Singleton<RoleMgr>.Ins.GetClubData();
-                if (club.curBigActivity <= 0)
+                if (club == null || club.curBigActivity <= 0)
                 {
                     ModState.SetStatus("当前尚未立项任何推理社大型活动", isError: true, source: "推理社");
                     return;
                 }
+
                 int actId = club.curBigActivity;
-                club.DoBigActivity();
+                if (Cfg.ClubActivityCfgMap == null || !Cfg.ClubActivityCfgMap.TryGetValue(actId, out ClubActivityCfg cfg) || cfg == null)
+                {
+                    ModState.SetStatus($"未找到大型活动配置 #{actId}", isError: true, source: "推理社");
+                    return;
+                }
+
+                EnsureClubBigActivityContainerReady(club);
+                // 结算前自动确保三阶段进度已拉满（防止立项后直接点结算时进度为 0% 导致随机波动后 rate=0）
+                bool autoMaxed = false;
+                if (club.bigActivityStepIdx < 3 || club.bigActivityStepProgress[0] < 1f || club.bigActivityStepProgress[1] < 1f || club.bigActivityStepProgress[2] < 1f)
+                {
+                    club.bigActivityStepProgress[0] = 1f;
+                    club.bigActivityStepProgress[1] = 1f;
+                    club.bigActivityStepProgress[2] = 1f;
+                    club.bigActivityStepIdx = 3;
+                    autoMaxed = true;
+                }
+
+                bool canRunNative = Cfg.ClubDepartmentCfgMap != null
+                    && Cfg.ClubDepartmentCfgMap.ContainsKey(cfg.department)
+                    && cfg.effect != null
+                    && cfg.effect.Count > 0;
+
+                if (canRunNative)
+                {
+                    try
+                    {
+                        club.DoBigActivity();
+                        EventMgr.Send(28001);
+                        EventMgr.Send(105);
+                        string autoTip = autoMaxed ? "（已自动补满三阶段进度）" : "";
+                        ModState.SetStatus($"[推理社] 已立即触发大型活动 [{actId}] {cfg.name} 结算{autoTip}", source: "推理社");
+                        return;
+                    }
+                    catch (Exception nativeRawEx)
+                    {
+                        Exception nativeEx = UnwrapException(nativeRawEx);
+                        ModState.Log?.LogError($"[推理社][FinishClubBigActivityNow->DoBigActivity(#{actId})] {nativeEx.GetType().Name}: {nativeEx.Message}\n{nativeEx.StackTrace}");
+                        // 若原生 DoBigActivity 已把 curBigActivity 置 0 说明数据已发奖仅 UI 异常，否则降级走纯数据层兜底闭环
+                        if (club.curBigActivity == 0)
+                        {
+                            EventMgr.Send(28001);
+                            EventMgr.Send(105);
+                            ModState.SetStatus($"[推理社] 活动 [{actId}] {cfg.name} 数据已结算（界面弹窗异常已记录日志）", source: "推理社");
+                            return;
+                        }
+                    }
+                }
+
+                // 纯数据层安全兜底结算闭环（当部门配置/UI上下文缺失时直接发奖并记录完结）
+                float avgProg = (club.bigActivityStepProgress[0] + club.bigActivityStepProgress[1] + club.bigActivityStepProgress[2]) / 3f;
+                float randDelta = UnityEngine.Random.Range(-0.2f, 0.2f);
+                float deptBonus = club.GetDepartment(cfg.department) != null ? 0.1f : 0f;
+                float yantaoBonus = club.GetDepartment(4) != null
+                    ? Singleton<RoleMgr>.Ins.GetRole().IncCtrl.GetValue(RoleIncType.OtherAttrMul, 4005)
+                    : 0f;
+                float finalRate = Mathf.Clamp01(avgProg + randDelta + deptBonus + yantaoBonus);
+
+                if (cfg.effect != null && cfg.effect.Count > 0)
+                {
+                    CommonEvtMgr.RunEffector(cfg.effect, null, 0, 0, cfg.name, finalRate);
+                }
+                if (!club.historyBigActivity.Contains(actId))
+                    club.historyBigActivity.Add(actId);
+                club.curBigActivity = 0;
+                club.bigActivityStepIdx = 0;
                 EventMgr.Send(28001);
-                ModState.SetStatus($"[推理社] 已立即触发大型活动 #{actId} 结算", source: "推理社");
+                EventMgr.Send(105);
+                ModState.SetStatus($"[推理社] 已通过纯数据层兜底完成大型活动 [{actId}] {cfg.name} 结算（完成度 {finalRate * 100f:F0}%）", source: "推理社");
             }
-            catch (Exception ex)
+            catch (Exception rawEx)
             {
+                Exception ex = UnwrapException(rawEx);
+                ModState.Log?.LogError($"[推理社][FinishClubBigActivityNow] {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
                 ModState.SetStatus("结算大型活动失败: " + ex.Message, isError: true, source: "推理社");
             }
         }
@@ -1502,8 +1637,10 @@ namespace StudentAgeDebugMod.Core
                 EventMgr.Send(28001);
                 ModState.SetStatus($"[推理社] 已取消当前大型活动 #{oldId} 并清空三阶段进度", source: "推理社");
             }
-            catch (Exception ex)
+            catch (Exception rawEx)
             {
+                Exception ex = UnwrapException(rawEx);
+                ModState.Log?.LogError($"[推理社][CancelClubBigActivity] {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
                 ModState.SetStatus("取消大型活动失败: " + ex.Message, isError: true, source: "推理社");
             }
         }
@@ -1511,11 +1648,20 @@ namespace StudentAgeDebugMod.Core
         public static void ResetClubRoundLimits()
         {
             if (!GameActions.IsInGame()) { ModState.SetStatus("请先进入游戏对局", isError: true); return; }
-            ClubData club = Singleton<RoleMgr>.Ins.GetClubData();
-            club.doActvityThisRound?.Clear();
-            FiClubMoveFundThisRound?.SetValue(club, 0);
-            EventMgr.Send(28001);
-            ModState.SetStatus("[推理社] 本回合日常活动次数与经费挪用限制已重置", source: "推理社");
+            try
+            {
+                ClubData club = Singleton<RoleMgr>.Ins.GetClubData();
+                club.doActvityThisRound?.Clear();
+                FiClubMoveFundThisRound?.SetValue(club, 0);
+                EventMgr.Send(28001);
+                ModState.SetStatus("[推理社] 本回合日常活动次数与经费挪用限制已重置", source: "推理社");
+            }
+            catch (Exception rawEx)
+            {
+                Exception ex = UnwrapException(rawEx);
+                ModState.Log?.LogError($"[推理社][ResetClubRoundLimits] {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
+                ModState.SetStatus("重置社团回合限制失败: " + ex.Message, isError: true, source: "推理社");
+            }
         }
 
         public static void UnlockAllClueRumors()
@@ -1530,23 +1676,36 @@ namespace StudentAgeDebugMod.Core
                     return;
                 }
                 int executed = 0;
+                int failed = 0;
                 foreach (var kv in Cfg.ClueRumorCfgMap)
                 {
                     if (TriggeredClueRumorIds.Contains(kv.Key)) continue;
                     ClueRumorCfg cfg = kv.Value;
-                    if (cfg.effect != null && cfg.effect.Count > 0)
+                    try
                     {
-                        CommonEvtMgr.RunEffector(cfg.effect, null, 0, 0, cfg.desc, 1f, _isInc: false);
+                        if (cfg != null && cfg.effect != null && cfg.effect.Count > 0)
+                        {
+                            CommonEvtMgr.RunEffector(cfg.effect, null, 0, 0, cfg.desc, 1f, _isInc: false);
+                        }
+                        TriggeredClueRumorIds.Add(kv.Key);
+                        executed++;
                     }
-                    TriggeredClueRumorIds.Add(kv.Key);
-                    executed++;
+                    catch (Exception itemRawEx)
+                    {
+                        Exception itemEx = UnwrapException(itemRawEx);
+                        failed++;
+                        ModState.Log?.LogError($"[推理社][UnlockAllClueRumors(#{kv.Key})] {itemEx.GetType().Name}: {itemEx.Message}\n{itemEx.StackTrace}");
+                    }
                 }
+                string failTip = failed > 0 ? $"，另有 {failed} 条异常已写入日志" : "";
                 ModState.SetStatus(executed > 0
-                    ? $"[推理社] 已执行并解锁全部 {executed} 条线索传闻效果（总计 {Cfg.ClueRumorCfgMap.Count} 条）"
-                    : $"[推理社] 全部 {Cfg.ClueRumorCfgMap.Count} 条线索传闻本局已全部触发过", source: "推理社");
+                    ? $"[推理社] 已执行并解锁 {executed} 条线索传闻效果（总计 {Cfg.ClueRumorCfgMap.Count} 条{failTip}）"
+                    : $"[推理社] 全部 {Cfg.ClueRumorCfgMap.Count} 条线索传闻本局已处理完毕{failTip}", source: "推理社");
             }
-            catch (Exception ex)
+            catch (Exception rawEx)
             {
+                Exception ex = UnwrapException(rawEx);
+                ModState.Log?.LogError($"[推理社][UnlockAllClueRumors] {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
                 ModState.SetStatus("触发线索传闻失败: " + ex.Message, isError: true, source: "推理社");
             }
             finally
@@ -1796,12 +1955,19 @@ namespace StudentAgeDebugMod.Core
 
         public static void TriggerDelayEvtNow(CommonEvtDelayHappenData item)
         {
-            CommonEvtModel model = GetCommonEvtModel();
-            if (model == null || item == null) return;
-            model.DelayHappenedEvtDatas?.Remove(item);
-            ModState.ShowMainMenu = false;
-            Singleton<CommonEvtMgr>.Ins.ShowEvent(item.id, 1f, () => { });
-            ModState.SetStatus($"已提前触发并出队延迟事件 [{item.id}]", source: "延迟队列");
+            try
+            {
+                CommonEvtModel model = GetCommonEvtModel();
+                if (model == null || item == null) return;
+                model.DelayHappenedEvtDatas?.Remove(item);
+                DebugModRunner.NotifyStoryAutoHideIfNeeded();
+                Singleton<CommonEvtMgr>.Ins.ShowEvent(item.id, 1f, () => { });
+                ModState.SetStatus($"已提前触发并出队延迟事件 [{item.id}]", source: "延迟队列");
+            }
+            catch (Exception ex)
+            {
+                ModState.SetStatus($"触发延迟事件失败: {ex.Message}", isError: true, source: "延迟队列");
+            }
         }
 
         public static void RemoveDelayEvt(CommonEvtDelayHappenData item)

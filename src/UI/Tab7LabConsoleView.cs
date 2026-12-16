@@ -43,8 +43,7 @@ namespace StudentAgeDebugMod.UI
 
         public void Draw(float totalW)
         {
-            float dirW = 204f;
-            float detailW = Mathf.Max(360f, totalW - dirW - 6f);
+            UiTheme.ComputeSplitWidths(totalW, 176f, 360f, out float dirW, out float detailW, maxLeft: 320f);
 
             GUILayout.BeginHorizontal(GUILayout.Width(totalW), GUILayout.ExpandHeight(true));
 
@@ -75,7 +74,9 @@ namespace StudentAgeDebugMod.UI
             GUILayout.EndScrollView();
             GUILayout.EndVertical();
 
-            // 右栏：当前选中模块的宽敞专属工作台（~604px）
+            UiTheme.DrawVerticalSplitter("split_tab7", totalW, 176f, 360f, dirW, maxLeft: 320f);
+
+            // 右栏：当前选中模块的宽敞专属工作台
             GUILayout.BeginVertical(UiTheme.BoxStyle, GUILayout.Width(detailW), GUILayout.ExpandHeight(true));
             switch (_selectedModule)
             {

@@ -40,6 +40,24 @@ namespace StudentAgeDebugMod.Core
                     (typeof(ShopMgr), "model", false),
                     (typeof(UIMgr), "ins", false),
                     (typeof(UIMgr), "viewDict", false),
+                    (typeof(UIMgr), "mask", false),
+                    (typeof(View.Main.TopView), "roleItem", false),
+                    (typeof(View.Main.MainView), "actionPanel", false),
+                    (typeof(View.Main.MainView), "mainRole", false),
+                    (typeof(View.TheAction.ActionView), "curShowGroup", false),
+                    (typeof(View.TheAction.ActionView), "phoneView", false),
+                    (typeof(L2DModel), "<url>k__BackingField", false),
+                    (typeof(L2DModel), "<model>k__BackingField", false),
+                    (typeof(L2DModel), "loadState", false),
+                    (typeof(L2DModel), "renderCheckIdx", false),
+                    (typeof(L2DModel), "animator", false),
+                    (typeof(L2DModel), "motionCtrl", false),
+                    (typeof(L2DModel), "renderCtrl", false),
+                    (typeof(L2DModel), "blend", false),
+                    (typeof(L2DModel), "expressionCtrl", false),
+                    (typeof(L2DModel), "lookCtrl", false),
+                    (typeof(L2DModel), "raycaster", false),
+                    (typeof(L2DModel), "parmStore", false),
                     (typeof(CourseData), "lvls", false),
                     (typeof(CourseData), "learningItemProgress", false),
                     (typeof(StudyData), "methods", false),
@@ -74,7 +92,8 @@ namespace StudentAgeDebugMod.Core
                     (typeof(RoleMgr), "model", false),
                     (typeof(CommonEvtMgr), "model", false),
                     (typeof(ClubData), "moveFundThisRound", false),
-                    (typeof(View.Evt.NewTalkView), "cfg", false)
+                    (typeof(View.Evt.NewTalkView), "cfg", false),
+                    (typeof(Increase.IncreaserOther), "OnGetSelfValue", true)
                 };
 
                 for (int i = 0; i < manifest.Length; i++)
@@ -102,6 +121,7 @@ namespace StudentAgeDebugMod.Core
                     typeof(GameActions),
                     typeof(Phase2Actions),
                     typeof(Phase3Actions),
+                    typeof(ModHarmonyPatches),
                     typeof(ModHarmonyPatches.Patch_NewTalkView_ShowOption)
                 };
 

@@ -61,8 +61,7 @@ namespace StudentAgeDebugMod.UI
                 return;
             }
 
-            float masterW = 308f;
-            float detailW = Mathf.Max(300f, totalW - masterW - 6f);
+            UiTheme.ComputeSplitWidths(totalW, 240f, 320f, out float masterW, out float detailW);
 
             GUILayout.BeginHorizontal(GUILayout.Width(totalW), GUILayout.ExpandHeight(true));
 
@@ -82,6 +81,8 @@ namespace StudentAgeDebugMod.UI
                 case 2: _endingView.DrawMasterList(); break;
             }
             GUILayout.EndVertical();
+
+            UiTheme.DrawVerticalSplitter("split_tab4", totalW, 240f, 320f, masterW);
 
             // 右栏：固定详情与操作工作台
             GUILayout.BeginVertical(UiTheme.BoxStyle, GUILayout.Width(detailW), GUILayout.ExpandHeight(true));

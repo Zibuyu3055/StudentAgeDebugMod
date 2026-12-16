@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Text;
 using Config;
+using GenUI.Common;
 using HarmonyLib;
 using Sdk;
 using TheEntity;
@@ -10,6 +11,7 @@ using UnityEngine;
 using View.Evt;
 using View.Main;
 using View.Record;
+using View.TheAction;
 
 namespace StudentAgeDebugMod.Core
 {
@@ -89,6 +91,10 @@ namespace StudentAgeDebugMod.Core
         private static readonly FieldInfo FiShopModel = AccessTools.Field(typeof(ShopMgr), "model");
         private static readonly FieldInfo FiUIMgrIns = AccessTools.Field(typeof(UIMgr), "ins");
         private static readonly FieldInfo FiUIMgrViewDict = AccessTools.Field(typeof(UIMgr), "viewDict");
+        private static readonly FieldInfo FiUIMgrMask = AccessTools.Field(typeof(UIMgr), "mask");
+        private static readonly FieldInfo FiTopViewRoleItem = AccessTools.Field(typeof(TopView), "roleItem");
+        private static readonly FieldInfo FiMainViewActionPanel = AccessTools.Field(typeof(MainView), "actionPanel");
+        private static readonly FieldInfo FiMainViewMainRole = AccessTools.Field(typeof(MainView), "mainRole");
 
         private static readonly HashSet<string> CorePreservedViewNames = new HashSet<string>(StringComparer.Ordinal)
         {
@@ -103,8 +109,10 @@ namespace StudentAgeDebugMod.Core
             "ActionTalkView",
             "ActionHintView",
             "ActionResultView",
+            "ActionResultClubView",
             "CommonHintView",
             "CommonComfirmView",
+            "CommonConfirmView",
             "CommonTalkView",
             "SocialHintView",
             "RewardSelectView",
@@ -119,7 +127,9 @@ namespace StudentAgeDebugMod.Core
             "EndingView",
             "ShareView",
             "EndingDatingView",
-            "EndCreditView"
+            "EndCreditView",
+            "PhonePageMsgView",
+            "LoadingView"
         };
 
         public static readonly int[] ThreeAttrIds = { 1, 2, 4 };
@@ -240,10 +250,164 @@ namespace StudentAgeDebugMod.Core
             return true;
         }
 
+        /// <summary>
+        /// 检测当前游戏是否正处于对话、剧情演出、CG 预览、手机通话或模态遮罩/过场加载中。
+        /// 供「剧情时自动隐藏控制台，彻底结束后自动恢复弹出」状态机使用。
+        /// </summary>
+        public static bool IsStoryOrModalActive()
+        {
+            try
+            {
+                if (!IsInGame()) return false;
+                if (ModState.IsCustomCgPreviewActive) return true;
+
+                if (UIMgr.IsViewOpeningOrOpened<NewTalkView>()
+                    || UIMgr.IsViewOpeningOrOpened<StateEvtView>()
+                    || UIMgr.IsViewOpeningOrOpened<CGView>()
+                    || UIMgr.IsViewOpeningOrOpened<CG3View>()
+                    || UIMgr.IsViewOpeningOrOpened<LoadingView>()
+                    || UIMgr.IsViewOpeningOrOpened<PhoneView>())
+                {
+                    return true;
+                }
+
+                if (UIMgr.IsShowingMask()) return true;
+
+                if (Singleton<CommonEvtMgr>.Ins != null && Singleton<CommonEvtMgr>.Ins.GetEvtCntInQueue() > 0)
+                    return true;
+
+                if (Singleton<RoundMgr>.Ins != null && Singleton<RoundMgr>.Ins.RoundState != RoundState.FinishPrepare)
+                    return true;
+            }
+            catch { }
+            return false;
+        }
+
+        public static void ResetTopViewL2DIfPresent()
+        {
+            try
+            {
+                TopView topView = UIMgr.GetOpeningView<TopView>();
+                if (topView == null) return;
+                Cell_NewTalkRoleItemUI roleItem = FiTopViewRoleItem?.GetValue(topView) as Cell_NewTalkRoleItemUI;
+                if (roleItem != null && roleItem.l2d_role != null)
+                {
+                    if (ModHarmonyPatches.IsL2DModelAlive(roleItem.l2d_role))
+                    {
+                        try { roleItem.l2d_role.Destroy(); } catch { }
+                    }
+                    ModHarmonyPatches.ResetBrokenL2DModelState(roleItem.l2d_role);
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 校验并自愈 TopView / MainView / ActionView 状态（修复异步初始化竞态、L2D 损坏或 OnOpen 中断导致的顶栏消失与家具交互 NRE）
+        /// </summary>
+        public static bool EnsureMainAndTopViewHealthy()
+        {
+            if (!IsInGame()) return false;
+            bool repaired = false;
+            try
+            {
+                // 1. 恢复/刷新 TopView 及其 L2D 与顶部状态栏
+                TopView topView = UIMgr.GetOpeningView<TopView>();
+                if (topView == null || topView.gameObject == null)
+                {
+                    UIMgr.OpenView<TopView>(UILayerType.None, null, Array.Empty<object>());
+                    repaired = true;
+                }
+                else
+                {
+                    Cell_NewTalkRoleItemUI roleItem = FiTopViewRoleItem?.GetValue(topView) as Cell_NewTalkRoleItemUI;
+                    if (roleItem != null && roleItem.l2d_role != null && !ModHarmonyPatches.IsL2DModelAlive(roleItem.l2d_role))
+                    {
+                        ModHarmonyPatches.ResetBrokenL2DModelState(roleItem.l2d_role);
+                    }
+                    if (topView.mask != null) topView.mask.gameObject.SetActive(false);
+                    if (topView.group_top != null && !topView.group_top.gameObject.activeSelf)
+                    {
+                        topView.group_top.gameObject.SetActive(true);
+                        repaired = true;
+                    }
+                    if (topView.group_base != null && !topView.group_base.gameObject.activeSelf)
+                    {
+                        topView.group_base.gameObject.SetActive(true);
+                        repaired = true;
+                    }
+                }
+
+                // 2. 恢复 MainView（补全中断时丢失的 mainRole、隐藏残留白块过渡遮罩 mask、重拉未就绪的 ActionView）
+                MainView mainView = UIMgr.GetOpeningView<MainView>();
+                if (mainView != null && mainView.gameObject != null)
+                {
+                    if (FiMainViewMainRole?.GetValue(mainView) == null)
+                    {
+                        FiMainViewMainRole?.SetValue(mainView, Singleton<RoleMgr>.Ins.GetRole());
+                        repaired = true;
+                    }
+                    if (mainView.mask != null && mainView.mask.gameObject.activeSelf)
+                    {
+                        mainView.mask.gameObject.SetActive(false);
+                        repaired = true;
+                    }
+                    if (mainView.canvasgroup_ui != null)
+                    {
+                        mainView.canvasgroup_ui.alpha = 1f;
+                        mainView.canvasgroup_ui.interactable = true;
+                        mainView.canvasgroup_ui.blocksRaycasts = true;
+                    }
+
+                    ActionView actionPanel = FiMainViewActionPanel?.GetValue(mainView) as ActionView;
+                    if (actionPanel != null)
+                    {
+                        if (actionPanel.gameObject == null || actionPanel.group_study == null || actionPanel.group_content == null)
+                        {
+                            if (actionPanel.viewState == ViewState.Init || actionPanel.viewState == ViewState.Closed)
+                            {
+                                try { actionPanel.Show(); repaired = true; } catch { }
+                            }
+                        }
+                        else
+                        {
+                            // 若手机遮罩卡住导致顶栏被 MainView.GetInfo() 隐藏，强制重置手机主页并收起动作面板
+                            PhoneView pv = ModHarmonyPatches.FiActionPhoneView?.GetValue(actionPanel) as PhoneView;
+                            if (pv != null && pv.gameObject != null)
+                            {
+                                try { pv.ShowHomePage(false); } catch { }
+                                if (pv.btn_mask != null) pv.btn_mask.gameObject.SetActive(false);
+                                if (pv.mask != null) pv.mask.gameObject.SetActive(false);
+                                if (pv.mask_top != null) pv.mask_top.gameObject.SetActive(false);
+                            }
+                            try { actionPanel.HideAll(); } catch { }
+                            if (actionPanel.group_content != null)
+                                actionPanel.group_content.gameObject.SetActive(false);
+                            try { ModHarmonyPatches.FiActionCurShowGroup?.SetValue(actionPanel, -1); } catch { }
+                        }
+                    }
+
+                    try { mainView.Refresh(); } catch { }
+                }
+
+                // 3. 再次刷新 TopView，确保顶栏按最新 MainView.GetInfo() 完整显示
+                topView = UIMgr.GetOpeningView<TopView>();
+                if (topView != null && topView.gameObject != null)
+                {
+                    try { topView.Refresh(); } catch { }
+                    if (topView.group_top != null) topView.group_top.gameObject.SetActive(true);
+                }
+            }
+            catch { }
+            return repaired;
+        }
+
         public static void EmergencyCloseStuckPopups(bool silent = false)
         {
             int closedViews = 0;
             int destroyedOrphans = 0;
+            bool clearedPhone = false;
+            bool clearedMasks = false;
             try
             {
                 ModState.IsCustomCgPreviewActive = false;
@@ -255,7 +419,36 @@ namespace StudentAgeDebugMod.Core
                     Singleton<ToastCtrl>.Ins.achQueue?.Clear();
                 }
 
-                // 2. 遍历 UIMgr 全部活跃视图，强关除主界面/顶栏/热键/标题外的全部弹窗、日记/详情页与结局演出界面
+                // 2. 重置卡死的手机来电/电话气泡与挂起电话状态（抢救已保存坏状态的存档）
+                if (IsInGame())
+                {
+                    try
+                    {
+                        TelephoneData tel = Singleton<RoleMgr>.Ins?.GetTelephoneData();
+                        if (tel != null)
+                        {
+                            if (tel.phoneEvtId != 0)
+                            {
+                                tel.phoneEvtId = 0;
+                                clearedPhone = true;
+                            }
+                            EventMgr.Send(14002);
+                            EventMgr.Send(14001);
+                        }
+                        try { AudioMgrEx.PauseSceneSound(); } catch { }
+                        MainView mv = UIMgr.GetOpeningView<MainView>();
+                        if (mv != null && mv.btn_phone != null && mv.btn_phone.gameObject.activeSelf)
+                        {
+                            mv.btn_phone.gameObject.SetActive(false);
+                            clearedPhone = true;
+                        }
+                    }
+                    catch { }
+                }
+
+                // 3. 强关常见卡死弹窗/结局/日记/加载过渡/社团结算界面，并遍历 UIMgr 全部非核心活跃视图
+                try { UIMgr.CloseView<LoadingView>(); } catch { }
+                try { UIMgr.CloseView<PhoneView>(); } catch { }
                 try { UIMgr.CloseView<View.Skill.WritingDiaryView>(); } catch { }
                 try { UIMgr.CloseView<View.Skill.DIYCraftView>(); } catch { }
                 try { UIMgr.CloseView<View.Main.DetailView>(); } catch { }
@@ -291,7 +484,7 @@ namespace StudentAgeDebugMod.Core
                     }
                 }
 
-                // 3. 兜底遍历全场景与 DontDestroyOnLoad 常驻 Canvas，清理孤儿残留弹窗/进度框节点
+                // 4. 兜底遍历全场景与 DontDestroyOnLoad 常驻 Canvas，清理孤儿残留弹窗/进度框节点
                 Canvas[] allCanvases = Resources.FindObjectsOfTypeAll<Canvas>();
                 for (int c = 0; c < allCanvases.Length; c++)
                 {
@@ -325,18 +518,44 @@ namespace StudentAgeDebugMod.Core
                     }
                 }
 
-                // 4. 清理全局遮罩与拦截层、恢复倍速与键鼠输入
+                // 5. 彻底清空 UIMgr 全屏遮罩（含 foreMaskXform，解除 UIMgr.IsShowingMask() 对原生 Esc 的封锁）与拦截层
+                try
+                {
+                    if (uiMgrIns != null && FiUIMgrMask?.GetValue(uiMgrIns) is UIMask uiMask)
+                    {
+                        if ((uiMask.maskXform != null && uiMask.maskXform.gameObject.activeInHierarchy)
+                            || (uiMask.foreMaskXform != null && uiMask.foreMaskXform.gameObject.activeInHierarchy))
+                        {
+                            clearedMasks = true;
+                        }
+                        uiMask.Clear();
+                    }
+                }
+                catch { }
                 try { UIMgr.HideMask(); } catch { }
                 try { UIMgr.HideBlocker(); } catch { }
                 try { UIMgr.SetMaskVisiable(false); } catch { }
+
+                // 6. 重置卡住的剧情/模态输入锁、倍速与防穿透遮罩，恢复原生 Esc 系统菜单响应
+                try { Game.LockDescView(false); } catch { }
                 try { Game.TimeChange(1f); } catch { }
                 Time.timeScale = 1f;
+                try { Control.SwitchActionMapToUI(); } catch { }
                 try { Control.ToggleActionMap(true); } catch { }
+                try { DebugModRunner.ForceReleaseInputBlocker(); } catch { }
+
+                // 7. 修复并重新激活顶部主界面状态栏 (TopView) 与主界面 (MainView / ActionView)
+                bool hudRepaired = EnsureMainAndTopViewHealthy();
 
                 if (!silent)
                 {
+                    var extras = new List<string>();
+                    if (clearedPhone) extras.Add("已重置电话状态");
+                    if (clearedMasks) extras.Add("已清全屏遮罩");
+                    if (hudRepaired) extras.Add("已恢复顶栏与主界面");
+                    string extraTxt = extras.Count > 0 ? "，" + string.Join("，", extras) : "";
                     ModState.SetStatus(
-                        $"已清理卡死弹窗（关闭活跃视图 {closedViews} 个，销毁残留画布节点 {destroyedOrphans} 个，已清空提示队列并恢复输入）",
+                        $"已清理卡死弹窗（关视图 {closedViews} 个，清残留 {destroyedOrphans} 个，已恢复 UI 输入与原生 Esc{extraTxt}）",
                         source: "弹窗清理");
                 }
             }
@@ -689,13 +908,13 @@ namespace StudentAgeDebugMod.Core
                             ModState.SetStatus($"事件 {entry.Id} 属于 type=50（游戏底层会忽略弹窗）", isError: true, source: "剧情");
                             return;
                         }
-                        ModState.ShowMainMenu = false;
+                        DebugModRunner.NotifyStoryAutoHideIfNeeded();
                         Singleton<CommonEvtMgr>.Ins.ShowEvent(entry.Id, 1f, () => { });
                         ModState.SetStatus($"已触发事件 [{entry.Id}] {entry.Title}", source: "剧情");
                         break;
 
                     case SearchCatalogType.Talk:
-                        ModState.ShowMainMenu = false;
+                        DebugModRunner.NotifyStoryAutoHideIfNeeded();
                         if (preferParentEvent && entry.ParentEvtId > 0)
                         {
                             Singleton<CommonEvtMgr>.Ins.ShowEvent(entry.ParentEvtId, 1f, () => { });
@@ -720,7 +939,7 @@ namespace StudentAgeDebugMod.Core
                             if (SnapshotManager.CanTakeOrLoadSnapshot(out _))
                                 SnapshotManager.SaveAutoProtectSnapshot($"CG_{entry.Id}", out _);
 
-                            ModState.ShowMainMenu = false;
+                            DebugModRunner.NotifyStoryAutoHideIfNeeded();
                             Singleton<CommonEvtMgr>.Ins.ShowTalk(entry.ExtraInt, () => { });
                             ModState.SetStatus($"已跳转 CG [{entry.Id}]《{entry.Title}》起始对话 #{entry.ExtraInt}（已存独立保护快照）", source: "CG");
                         }
@@ -749,7 +968,7 @@ namespace StudentAgeDebugMod.Core
         {
             try
             {
-                ModState.ShowMainMenu = false;
+                DebugModRunner.NotifyStoryAutoHideIfNeeded();
                 ModState.IsCustomCgPreviewActive = true;
                 ModState.CustomCgPreviewOpenedFrame = Time.frameCount;
 
@@ -871,9 +1090,9 @@ namespace StudentAgeDebugMod.Core
                 foreach (var kv in Cfg.EvtCfgMap)
                 {
                     EvtCfg c = kv.Value;
-                    string title = !string.IsNullOrEmpty(c.title) ? c.title : (string.IsNullOrEmpty(c.desc) ? "(无标题事件)" : Truncate(c.desc, 26));
+                    string title = !string.IsNullOrEmpty(c.title) ? c.title : (string.IsNullOrEmpty(c.desc) ? "(无标题事件)" : Truncate(StripRichText(c.desc), 160));
                     string npcStr = c.npc > 0 ? GetNpcName(c.npc) : "";
-                    string snippet = !string.IsNullOrEmpty(c.content) ? Truncate(StripRichText(c.content), 36) : (c.talkId != null && c.talkId.Count > 0 ? $"入口对话:{string.Join(",", c.talkId)}" : "纯效果/无正文");
+                    string snippet = !string.IsNullOrEmpty(c.content) ? Truncate(StripRichText(c.content), 160) : (c.talkId != null && c.talkId.Count > 0 ? $"入口对话:{string.Join(",", c.talkId)}" : "纯效果/无正文");
                     string sub = $"type={c.type}" + (string.IsNullOrEmpty(npcStr) ? "" : $" | {npcStr}") + $" | {snippet}";
                     evtList.Add(new SearchEntry
                     {
@@ -896,7 +1115,7 @@ namespace StudentAgeDebugMod.Core
                 {
                     TalkCfg c = kv.Value;
                     string speaker = !string.IsNullOrEmpty(c.roleName) ? c.roleName : (c.roleIds != null && c.roleIds.Count > 0 ? GetNpcName(c.roleIds[0]) : "旁白");
-                    string text = !string.IsNullOrEmpty(c.content) ? Truncate(StripRichText(c.content), 38) : "(空台词/节点跳转)";
+                    string text = !string.IsNullOrEmpty(c.content) ? Truncate(StripRichText(c.content), 200) : "(空台词/节点跳转)";
                     bool hasOpt = c.option != null && c.option.Count > 0;
                     int parentEvtId = talkToEvt.TryGetValue(c.id, out int pid) ? pid : 0;
                     string parentTitle = "";
@@ -951,7 +1170,7 @@ namespace StudentAgeDebugMod.Core
                 {
                     PhoneMsgCfg c = kv.Value;
                     string npc = GetNpcName(c.role);
-                    string content = !string.IsNullOrEmpty(c.content) ? Truncate(StripRichText(c.content), 42) : "(空短信)";
+                    string content = !string.IsNullOrEmpty(c.content) ? Truncate(StripRichText(c.content), 180) : "(空短信)";
                     msgList.Add(new SearchEntry
                     {
                         Id = c.id,

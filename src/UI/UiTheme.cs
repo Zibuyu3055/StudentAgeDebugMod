@@ -55,6 +55,247 @@ namespace StudentAgeDebugMod.UI
         private static Texture2D _scrollThumbNormal;
         private static Texture2D _scrollThumbHover;
         private static Texture2D _scrollThumbActive;
+        private static Texture2D _solidWhiteTex;
+        private static Texture2D _resizeGripTex;
+
+        // 动态文本截断测量缓存（零 GC）
+        private static readonly GUIContent _measureContent = new GUIContent();
+
+        // 中栏/右栏可拖拽分隔条状态
+        public const float SplitterWidth = 6f;
+        private static string _activeSplitterId;
+        private static float _splitterStartScreenX;
+        private static float _splitterStartLeftW;
+
+        public static bool IsDraggingSplitter => !string.IsNullOrEmpty(_activeSplitterId);
+
+        public static void ResetSplitterDrag()
+        {
+            _activeSplitterId = null;
+        }
+
+        /// <summary>
+        /// 按实时可用像素宽度动态截断单行文本并补省略号，杜绝固定字数硬截断。
+        /// </summary>
+        public static string TruncateToWidth(string text, GUIStyle style, float maxPixelWidth)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+            string clean = text.Replace("\r", " ").Replace("\n", " ");
+            if (style == null || maxPixelWidth <= 24f) return clean;
+
+            _measureContent.text = clean;
+            if (style.CalcSize(_measureContent).x <= maxPixelWidth)
+                return clean;
+
+            const string ellipsis = "…";
+            _measureContent.text = ellipsis;
+            float ellW = style.CalcSize(_measureContent).x;
+            float targetW = Mathf.Max(8f, maxPixelWidth - ellW);
+
+            int lo = 1;
+            int hi = clean.Length - 1;
+            int best = 1;
+            while (lo <= hi)
+            {
+                int mid = (lo + hi) >> 1;
+                _measureContent.text = clean.Substring(0, mid);
+                float w = style.CalcSize(_measureContent).x;
+                if (w <= targetW)
+                {
+                    best = mid;
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid - 1;
+                }
+            }
+            return clean.Substring(0, best) + ellipsis;
+        }
+
+        /// <summary>
+        /// 按 ModState.MiddlePaneRatio 计算中栏与右栏宽度，窗口拉宽时两栏按比例自然延展。
+        /// </summary>
+        public static void ComputeSplitWidths(
+            float totalW,
+            float minLeft,
+            float minRight,
+            out float leftW,
+            out float rightW,
+            float maxLeft = 0f)
+        {
+            float avail = Mathf.Max(minLeft + minRight, totalW - SplitterWidth);
+            float upper = Mathf.Max(minLeft, avail - minRight);
+            if (maxLeft > minLeft) upper = Mathf.Min(upper, maxLeft);
+
+            float desired = avail * StudentAgeDebugMod.Core.ModState.MiddlePaneRatio;
+            leftW = Mathf.Clamp(desired, minLeft, upper);
+            rightW = Mathf.Max(minRight, avail - leftW);
+        }
+
+        /// <summary>
+        /// 在中栏与右栏之间绘制 6px 可拖拽垂直分隔条（悬停与拖拽呈暖橙高亮，松手持久化保存比例）。
+        /// </summary>
+        public static void DrawVerticalSplitter(
+            string splitterId,
+            float totalW,
+            float minLeft,
+            float minRight,
+            float currentLeftW,
+            float maxLeft = 0f)
+        {
+            EnsureUtilityTextures();
+            Rect rect = GUILayoutUtility.GetRect(SplitterWidth, 16f, GUILayout.Width(SplitterWidth), GUILayout.ExpandHeight(true));
+            Event e = Event.current;
+            if (e == null) return;
+
+            bool isDraggingThis = string.Equals(_activeSplitterId, splitterId, StringComparison.Ordinal);
+            bool hover = rect.Contains(e.mousePosition);
+
+            if (e.type == EventType.MouseDown && e.button == 0 && hover)
+            {
+                _activeSplitterId = splitterId;
+                _splitterStartScreenX = GUIUtility.GUIToScreenPoint(e.mousePosition).x;
+                _splitterStartLeftW = currentLeftW;
+                GUIUtility.keyboardControl = 0;
+                GUI.FocusControl(null);
+                e.Use();
+                isDraggingThis = true;
+            }
+            else if (isDraggingThis && e.type == EventType.MouseDrag)
+            {
+                float curScreenX = GUIUtility.GUIToScreenPoint(e.mousePosition).x;
+                float scale = Mathf.Max(0.5f, StudentAgeDebugMod.Core.ModState.UiScale);
+                float deltaX = (curScreenX - _splitterStartScreenX) / scale;
+
+                float avail = Mathf.Max(minLeft + minRight, totalW - SplitterWidth);
+                float upper = Mathf.Max(minLeft, avail - minRight);
+                if (maxLeft > minLeft) upper = Mathf.Min(upper, maxLeft);
+
+                float nextLeft = Mathf.Clamp(_splitterStartLeftW + deltaX, minLeft, upper);
+                StudentAgeDebugMod.Core.ModState.MiddlePaneRatio = nextLeft / avail;
+                e.Use();
+            }
+            else if (isDraggingThis && (e.type == EventType.MouseUp || e.rawType == EventType.MouseUp))
+            {
+                _activeSplitterId = null;
+                StudentAgeDebugMod.Core.ModState.CommitLayoutConfig();
+                if (e.type == EventType.MouseUp) e.Use();
+                isDraggingThis = false;
+            }
+
+            if (e.type == EventType.Repaint && _solidWhiteTex != null)
+            {
+                Color prev = GUI.color;
+                if (isDraggingThis || hover)
+                {
+                    GUI.color = HexColor(0xDE7022, isDraggingThis ? 0.92f : 0.65f);
+                    GUI.DrawTexture(new Rect(rect.x + 1.5f, rect.y + 4f, 3f, Mathf.Max(8f, rect.height - 8f)), _solidWhiteTex);
+                }
+                else
+                {
+                    GUI.color = HexColor(0xCDBDA6, 0.78f);
+                    GUI.DrawTexture(new Rect(rect.x + 2.5f, rect.y + 8f, 1f, Mathf.Max(8f, rect.height - 16f)), _solidWhiteTex);
+                }
+
+                // 中央 3 点暖手账抓手提示
+                float cy = rect.y + rect.height * 0.5f;
+                GUI.color = (isDraggingThis || hover) ? HexColor(0xFFF8EE, 0.95f) : HexColor(0x9E8B75, 0.85f);
+                for (int d = -1; d <= 1; d++)
+                {
+                    GUI.DrawTexture(new Rect(rect.x + 2f, cy + d * 6f - 1f, 2f, 2f), _solidWhiteTex);
+                }
+                GUI.color = prev;
+            }
+        }
+
+        /// <summary>
+        /// 绘制主窗口右边缘/下边缘高亮条及右下角 14×14 暖色手账风斜纹拖拽角标。
+        /// </summary>
+        public static void DrawWindowResizeOverlay(
+            Rect winRect,
+            bool hoverRight,
+            bool hoverBottom,
+            bool hoverCorner,
+            bool activeRight,
+            bool activeBottom,
+            bool activeCorner)
+        {
+            if (Event.current == null || Event.current.type != EventType.Repaint) return;
+            EnsureUtilityTextures();
+            if (_solidWhiteTex == null || _resizeGripTex == null) return;
+
+            Color prev = GUI.color;
+
+            // 右边缘高亮提示线
+            if (hoverRight || activeRight || activeCorner)
+            {
+                GUI.color = HexColor(0xDE7022, (activeRight || activeCorner) ? 0.90f : 0.58f);
+                GUI.DrawTexture(new Rect(winRect.xMax - 3f, winRect.y + 30f, 3f, Mathf.Max(12f, winRect.height - 34f)), _solidWhiteTex);
+            }
+
+            // 下边缘高亮提示线
+            if (hoverBottom || activeBottom || activeCorner)
+            {
+                GUI.color = HexColor(0xDE7022, (activeBottom || activeCorner) ? 0.90f : 0.58f);
+                GUI.DrawTexture(new Rect(winRect.x + 6f, winRect.yMax - 3f, Mathf.Max(12f, winRect.width - 12f), 3f), _solidWhiteTex);
+            }
+
+            // 右下角 14×14 暖手账斜纹拖拽角标
+            Rect gripRect = new Rect(winRect.xMax - 16f, winRect.yMax - 16f, 14f, 14f);
+            GUI.color = (hoverCorner || activeCorner) ? HexColor(0xDE7022, 0.98f) : HexColor(0x9C8A76, 0.72f);
+            GUI.DrawTexture(gripRect, _resizeGripTex);
+
+            GUI.color = prev;
+        }
+
+        private static void EnsureUtilityTextures()
+        {
+            if (_solidWhiteTex == null)
+            {
+                _solidWhiteTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+                _solidWhiteTex.hideFlags = HideFlags.HideAndDontSave;
+                _solidWhiteTex.SetPixel(0, 0, Color.white);
+                _solidWhiteTex.Apply();
+            }
+
+            if (_resizeGripTex == null)
+            {
+                const int sz = 16;
+                Texture2D tex = new Texture2D(sz, sz, TextureFormat.RGBA32, false);
+                tex.hideFlags = HideFlags.HideAndDontSave;
+                tex.wrapMode = TextureWrapMode.Clamp;
+                tex.filterMode = FilterMode.Bilinear;
+
+                Color[] px = new Color[sz * sz];
+                // 绘制三条抗锯齿 45° 右下斜纹（y=0 在底部，x+y == const 为右上→左下斜线）
+                int[] diags = { 4, 9, 14 };
+                for (int y = 0; y < sz; y++)
+                {
+                    for (int x = 0; x < sz; x++)
+                    {
+                        float alpha = 0f;
+                        // 限制在下右三角内（靠近右下角：x 较大、y 较小）
+                        int dxFromRight = (sz - 1) - x;
+                        int dyFromBottom = y;
+                        int sum = dxFromRight + dyFromBottom;
+                        if (dxFromRight >= 1 && dyFromBottom >= 1)
+                        {
+                            for (int k = 0; k < diags.Length; k++)
+                            {
+                                float dist = Mathf.Abs(sum - diags[k]);
+                                if (dist < 1.35f)
+                                    alpha = Mathf.Max(alpha, Mathf.Clamp01(1.15f - dist * 0.85f));
+                            }
+                        }
+                        px[y * sz + x] = new Color(1f, 1f, 1f, alpha);
+                    }
+                }
+                tex.SetPixels(px);
+                tex.Apply();
+                _resizeGripTex = tex;
+            }
+        }
 
         // L2 原地行内二次确认全局态（同时仅允许 1 个活跃确认项，5 秒超时或切页自动复位）
         private static string _activeConfirmKey;

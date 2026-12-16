@@ -50,8 +50,7 @@ namespace StudentAgeDebugMod.UI
                 RefreshFilter();
 
             bool isBookMode = CatIds[_selectedCatIdx] == 3;
-            float masterW = 308f;
-            float detailW = Mathf.Max(300f, totalW - masterW - 6f);
+            UiTheme.ComputeSplitWidths(totalW, 240f, 320f, out float masterW, out float detailW);
 
             GUILayout.BeginHorizontal(GUILayout.Width(totalW), GUILayout.ExpandHeight(true));
 
@@ -106,6 +105,7 @@ namespace StudentAgeDebugMod.UI
             _masterScroll = GUILayout.BeginScrollView(_masterScroll, false, false, GUIStyle.none, GUI.skin.verticalScrollbar, GUILayout.ExpandHeight(true));
             int start = _page * PageSize;
             int end = Mathf.Min(totalCount, start + PageSize);
+            float itemMaxW = Mathf.Max(80f, masterW - 44f);
 
             if (isBookMode)
             {
@@ -117,7 +117,9 @@ namespace StudentAgeDebugMod.UI
                     bool hasBook = owned != null && owned.cnt > 0;
                     bool sel = (_selectedBookId == bc.id);
                     string mark = hasBook ? $" ({owned.state})" : "";
-                    if (GUILayout.Button($"[{bc.id}] 《{bc.name}》{mark}", sel ? UiTheme.CompactActiveTabStyle : UiTheme.CompactButtonStyle, GUILayout.Height(26f)))
+                    GUIStyle btnStyle = sel ? UiTheme.CompactActiveTabStyle : UiTheme.CompactButtonStyle;
+                    string fitted = UiTheme.TruncateToWidth($"[{bc.id}] 《{bc.name}》{mark}", btnStyle, itemMaxW);
+                    if (GUILayout.Button(fitted, btnStyle, GUILayout.Height(26f)))
                         _selectedBookId = bc.id;
                     GUILayout.Space(2f);
                 }
@@ -131,7 +133,9 @@ namespace StudentAgeDebugMod.UI
                     Phase2Actions.GetItemOwnedInfo(ic.id, out long ownedCnt, out bool isEquipped);
                     bool sel = (_selectedItemId == ic.id);
                     string badge = isEquipped ? " ★装" : (ownedCnt > 0 ? $" ×{ownedCnt}" : "");
-                    if (GUILayout.Button($"[{ic.id}] {ic.name}{badge}", sel ? UiTheme.CompactActiveTabStyle : UiTheme.CompactButtonStyle, GUILayout.Height(26f)))
+                    GUIStyle btnStyle = sel ? UiTheme.CompactActiveTabStyle : UiTheme.CompactButtonStyle;
+                    string fitted = UiTheme.TruncateToWidth($"[{ic.id}] {ic.name}{badge}", btnStyle, itemMaxW);
+                    if (GUILayout.Button(fitted, btnStyle, GUILayout.Height(26f)))
                         _selectedItemId = ic.id;
                     GUILayout.Space(2f);
                 }
@@ -141,6 +145,8 @@ namespace StudentAgeDebugMod.UI
                 GUILayout.Label("<color=#6E6054>当前筛选无匹配项</color>", UiTheme.SmallLabelStyle);
             GUILayout.EndScrollView();
             GUILayout.EndVertical();
+
+            UiTheme.DrawVerticalSplitter("split_tab6", totalW, 240f, 320f, masterW);
 
             // 右栏：固定详情与操作工作台
             GUILayout.BeginVertical(UiTheme.BoxStyle, GUILayout.Width(detailW), GUILayout.ExpandHeight(true));

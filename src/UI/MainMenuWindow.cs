@@ -15,8 +15,52 @@ namespace StudentAgeDebugMod.UI
     /// </summary>
     public sealed class MainMenuWindow
     {
+        private enum WindowResizeMode
+        {
+            None,
+            Right,
+            Bottom,
+            Corner
+        }
+
         private const int WindowId = 20261213;
         private const float LeftSidebarWidth = 132f;
+        private const float ResizeEdgeThickness = 8f;
+        private const float ResizeCornerSize = 16f;
+
+        private WindowResizeMode _resizeMode = WindowResizeMode.None;
+        private Vector2 _resizeStartMouse;
+        private float _resizeStartW;
+        private float _resizeStartH;
+        private bool _hoverRightEdge;
+        private bool _hoverBottomEdge;
+        private bool _hoverCorner;
+
+        public bool IsResizingOrDraggingSplitter => _resizeMode != WindowResizeMode.None || UiTheme.IsDraggingSplitter;
+
+        public Rect GetEffectiveBlockerRect()
+        {
+            if (IsResizingOrDraggingSplitter)
+            {
+                // 边缘或分栏拖拽过程中轻微外扩拦截区域，防止快速拖动越界误点背后游戏界面
+                return new Rect(
+                    Mathf.Max(0f, WindowRect.x - 16f),
+                    Mathf.Max(0f, WindowRect.y - 16f),
+                    WindowRect.width + 32f,
+                    WindowRect.height + 32f);
+            }
+            return WindowRect;
+        }
+
+        public void ResetWindowLayout()
+        {
+            ModState.ResetWindowLayoutToDefault();
+            _resizeMode = WindowResizeMode.None;
+            UiTheme.ResetSplitterDrag();
+            ModState.SetStatus(
+                $"已恢复默认窗口尺寸 ({ModState.DefaultWindowWidth:F0}×{ModState.DefaultWindowHeight:F0}) 与默认分栏比例",
+                source: "UI");
+        }
 
         private static readonly string[] TabNames =
         {
@@ -100,17 +144,114 @@ namespace StudentAgeDebugMod.UI
         {
             float virtW = Screen.width / uiScale;
             float virtH = Screen.height / uiScale;
+            float maxW = Mathf.Max(ModState.MinWindowWidth, virtW - 12f);
+            float maxH = Mathf.Max(ModState.MinWindowHeight, virtH - 12f);
 
-            WindowRect.width = Mathf.Min(1040f, virtW - 16f);
-            WindowRect.height = Mathf.Min(720f, virtH - 16f);
+            // 若未在拖拽中，同步用户持久化尺寸并钳制到当前屏幕可视范围内
+            if (_resizeMode == WindowResizeMode.None)
+            {
+                WindowRect.width = Mathf.Clamp(ModState.CustomWindowWidth, Mathf.Min(ModState.MinWindowWidth, maxW), maxW);
+                WindowRect.height = Mathf.Clamp(ModState.CustomWindowHeight, Mathf.Min(ModState.MinWindowHeight, maxH), maxH);
+            }
+
             WindowRect.x = Mathf.Clamp(WindowRect.x, 4f, Mathf.Max(4f, virtW - WindowRect.width - 4f));
             WindowRect.y = Mathf.Clamp(WindowRect.y, 4f, Mathf.Max(4f, virtH - WindowRect.height - 4f));
+
+            // 先处理窗口右边缘/下边缘/右下角拖拽热区（位于虚拟屏幕坐标空间，避免被 GUI.Window 吞事件或拖出边缘卡顿）
+            HandleWindowResizeInput(maxW, maxH);
 
             string title = $"学生时代可视化调试控制台（菜单:{ModState.MenuHotkey.Value} / 浮窗:{ModState.HudHotkey.Value}）";
             WindowRect = GUI.Window(WindowId, WindowRect, DrawWindowContents, title, UiTheme.WindowStyle);
 
             WindowRect.x = Mathf.Clamp(WindowRect.x, 4f, Mathf.Max(4f, virtW - WindowRect.width - 4f));
             WindowRect.y = Mathf.Clamp(WindowRect.y, 4f, Mathf.Max(4f, virtH - WindowRect.height - 4f));
+
+            // 在窗口最上层绘制边缘高亮与右下角暖色手账斜纹拖拽角标
+            UiTheme.DrawWindowResizeOverlay(
+                WindowRect,
+                _hoverRightEdge,
+                _hoverBottomEdge,
+                _hoverCorner,
+                _resizeMode == WindowResizeMode.Right,
+                _resizeMode == WindowResizeMode.Bottom,
+                _resizeMode == WindowResizeMode.Corner);
+        }
+
+        private void HandleWindowResizeInput(float maxW, float maxH)
+        {
+            Event e = Event.current;
+            if (e == null) return;
+
+            Vector2 mouse = e.mousePosition;
+            Rect cornerRect = new Rect(WindowRect.xMax - ResizeCornerSize, WindowRect.yMax - ResizeCornerSize, ResizeCornerSize + 4f, ResizeCornerSize + 4f);
+            Rect rightRect = new Rect(WindowRect.xMax - ResizeEdgeThickness, WindowRect.y + 30f, ResizeEdgeThickness + 4f, Mathf.Max(0f, WindowRect.height - 30f - ResizeCornerSize));
+            Rect bottomRect = new Rect(WindowRect.x + 6f, WindowRect.yMax - ResizeEdgeThickness, Mathf.Max(0f, WindowRect.width - 6f - ResizeCornerSize), ResizeEdgeThickness + 4f);
+
+            _hoverCorner = cornerRect.Contains(mouse);
+            _hoverRightEdge = !_hoverCorner && rightRect.Contains(mouse);
+            _hoverBottomEdge = !_hoverCorner && bottomRect.Contains(mouse);
+
+            if (e.type == EventType.MouseDown && e.button == 0)
+            {
+                if (_hoverCorner)
+                {
+                    if (e.clickCount >= 2)
+                    {
+                        ResetWindowLayout();
+                        e.Use();
+                        return;
+                    }
+                    BeginResize(WindowResizeMode.Corner, mouse);
+                    e.Use();
+                }
+                else if (_hoverRightEdge)
+                {
+                    BeginResize(WindowResizeMode.Right, mouse);
+                    e.Use();
+                }
+                else if (_hoverBottomEdge)
+                {
+                    BeginResize(WindowResizeMode.Bottom, mouse);
+                    e.Use();
+                }
+            }
+            else if (_resizeMode != WindowResizeMode.None && e.type == EventType.MouseDrag)
+            {
+                float minW = Mathf.Min(ModState.MinWindowWidth, maxW);
+                float minH = Mathf.Min(ModState.MinWindowHeight, maxH);
+                float dx = mouse.x - _resizeStartMouse.x;
+                float dy = mouse.y - _resizeStartMouse.y;
+
+                if (_resizeMode == WindowResizeMode.Right || _resizeMode == WindowResizeMode.Corner)
+                {
+                    float nextW = Mathf.Clamp(_resizeStartW + dx, minW, maxW);
+                    WindowRect.width = nextW;
+                    ModState.CustomWindowWidth = nextW;
+                }
+                if (_resizeMode == WindowResizeMode.Bottom || _resizeMode == WindowResizeMode.Corner)
+                {
+                    float nextH = Mathf.Clamp(_resizeStartH + dy, minH, maxH);
+                    WindowRect.height = nextH;
+                    ModState.CustomWindowHeight = nextH;
+                }
+                e.Use();
+            }
+            else if (_resizeMode != WindowResizeMode.None && (e.type == EventType.MouseUp || e.rawType == EventType.MouseUp))
+            {
+                _resizeMode = WindowResizeMode.None;
+                ModState.CommitLayoutConfig();
+                if (e.type == EventType.MouseUp) e.Use();
+            }
+        }
+
+        private void BeginResize(WindowResizeMode mode, Vector2 mouse)
+        {
+            _resizeMode = mode;
+            _resizeStartMouse = mouse;
+            _resizeStartW = WindowRect.width;
+            _resizeStartH = WindowRect.height;
+            GUIUtility.keyboardControl = 0;
+            GUI.FocusControl(null);
         }
 
         private void DrawWindowContents(int id)
@@ -151,7 +292,10 @@ namespace StudentAgeDebugMod.UI
             GUILayout.EndHorizontal();
 
             ModSelfCheck.SafeGuiCall("主菜单:底部状态条", DrawBottomStatusBar);
-            GUI.DragWindow(new Rect(0, 0, WindowRect.width, 30f));
+            if (!IsResizingOrDraggingSplitter)
+            {
+                GUI.DragWindow(new Rect(0, 0, WindowRect.width, 30f));
+            }
         }
 
         private void DrawTopStatusBar()
@@ -205,6 +349,8 @@ namespace StudentAgeDebugMod.UI
             if (GUILayout.Button("×", UiTheme.ButtonStyle, GUILayout.Width(32f), GUILayout.Height(28f)))
             {
                 ModState.ShowMainMenu = false;
+                DebugModRunner.NotifyManualMenuOverride();
+                DebugModRunner.SyncInputBlockerImmediate();
             }
 
             GUILayout.EndHorizontal();
@@ -218,7 +364,7 @@ namespace StudentAgeDebugMod.UI
                 ModState.ShowMonitorHud = !ModState.ShowMonitorHud;
             }
 
-            GUILayout.Space(12f);
+            GUILayout.Space(10f);
             GUILayout.Label("界面缩放:", UiTheme.SmallLabelStyle, GUILayout.ExpandWidth(false), GUILayout.Height(24f));
             GUILayout.Space(4f);
             DrawScaleButton(1.0f, " 1.0x ");
@@ -226,9 +372,14 @@ namespace StudentAgeDebugMod.UI
             DrawScaleButton(1.15f, " 1.15x ");
             GUILayout.Space(4f);
             DrawScaleButton(1.3f, " 1.3x ");
+            GUILayout.Space(6f);
+            if (GUILayout.Button(" 默认尺寸 ", UiTheme.CompactButtonStyle, GUILayout.ExpandWidth(false), GUILayout.Height(26f)))
+            {
+                ResetWindowLayout();
+            }
 
             GUILayout.FlexibleSpace();
-            GUILayout.Label("<color=#6E6054>提示：开菜单时按 Esc 可一键清理卡死弹窗</color>", UiTheme.SmallLabelStyle, GUILayout.ExpandWidth(false), GUILayout.Height(24f));
+            GUILayout.Label("<color=#6E6054>提示：可拖边缘/右下角改尺寸，开菜单按 Esc 清理卡死弹窗</color>", UiTheme.SmallLabelStyle, GUILayout.ExpandWidth(false), GUILayout.Height(24f));
 
             GUILayout.EndHorizontal();
             GUILayout.Space(4f);
@@ -341,8 +492,7 @@ namespace StudentAgeDebugMod.UI
 
         private void DrawTab1QuickPlay(float totalW)
         {
-            float midW = 268f;
-            float rightW = Mathf.Max(300f, totalW - midW - 6f);
+            UiTheme.ComputeSplitWidths(totalW, 250f, 340f, out float midW, out float rightW);
 
             GUILayout.BeginHorizontal(GUILayout.Width(totalW), GUILayout.ExpandHeight(true));
 
@@ -405,9 +555,19 @@ namespace StudentAgeDebugMod.UI
                 ModState.PreviewAllCGs = newPreview;
                 ModState.SetStatus($"全 CG 透视预览已{(newPreview ? "开启" : "关闭")}", source: "CG");
             }
+            GUILayout.Space(3f);
+
+            bool nextAutoHideTab1 = UiTheme.DrawToggle(ModState.AutoHideMenuDuringStory, "剧情时隐藏控制台(结束自动恢复)", GUILayout.Height(28f));
+            if (nextAutoHideTab1 != ModState.AutoHideMenuDuringStory)
+            {
+                ModState.AutoHideMenuDuringStory = nextAutoHideTab1;
+                ModState.SetStatus($"剧情时隐藏控制台(结束自动恢复) 已{(nextAutoHideTab1 ? "开启" : "关闭")}（已保存配置）", source: "UI");
+            }
 
             GUILayout.EndScrollView();
             GUILayout.EndVertical();
+
+            UiTheme.DrawVerticalSplitter("split_tab1", totalW, 250f, 340f, midW);
 
             // 右栏：高频资源即时调控与快捷工作台
             GUILayout.BeginVertical(UiTheme.BoxStyle, GUILayout.Width(rightW), GUILayout.ExpandHeight(true));
@@ -530,8 +690,7 @@ namespace StudentAgeDebugMod.UI
 
         private void DrawTab2StoryEvents(float totalW)
         {
-            float masterW = 312f;
-            float detailW = Mathf.Max(300f, totalW - masterW - 6f);
+            UiTheme.ComputeSplitWidths(totalW, 240f, 320f, out float masterW, out float detailW);
 
             List<SearchEntry> all = GameActions.GetCatalog(_storyCatalog);
             if (all != null)
@@ -603,12 +762,15 @@ namespace StudentAgeDebugMod.UI
             _storyMasterScroll = GUILayout.BeginScrollView(_storyMasterScroll, false, false, GUIStyle.none, GUI.skin.verticalScrollbar, GUILayout.ExpandHeight(true));
             int start = _storyPage * StoryPageSize;
             int end = Mathf.Min(_storyMatchedCache.Count, start + StoryPageSize);
+            float storyItemMaxTextW = Mathf.Max(80f, masterW - 44f);
             for (int i = start; i < end; i++)
             {
                 SearchEntry item = _storyMatchedCache[i];
                 bool sel = (_storySelectedIndex == i);
-                string shortTitle = GameActions.Truncate(GameActions.StripRichText(item.Title), 14);
-                if (GUILayout.Button($"[{item.Id}] {shortTitle}", sel ? UiTheme.CompactActiveTabStyle : UiTheme.CompactButtonStyle, GUILayout.Height(28f)))
+                GUIStyle btnStyle = sel ? UiTheme.CompactActiveTabStyle : UiTheme.CompactButtonStyle;
+                string fullLabel = $"[{item.Id}] {GameActions.StripRichText(item.Title)}";
+                string fitted = UiTheme.TruncateToWidth(fullLabel, btnStyle, storyItemMaxTextW);
+                if (GUILayout.Button(fitted, btnStyle, GUILayout.Height(28f)))
                 {
                     _storySelectedIndex = i;
                 }
@@ -618,6 +780,8 @@ namespace StudentAgeDebugMod.UI
                 GUILayout.Label("<color=#6E6054>无匹配条目</color>", UiTheme.SmallLabelStyle);
             GUILayout.EndScrollView();
             GUILayout.EndVertical();
+
+            UiTheme.DrawVerticalSplitter("split_tab2", totalW, 240f, 320f, masterW);
 
             // 右栏：安全闸门 + 强开选项 + 当前选中剧情详情与触发台
             GUILayout.BeginVertical(UiTheme.BoxStyle, GUILayout.Width(detailW), GUILayout.ExpandHeight(true));
@@ -639,6 +803,13 @@ namespace StudentAgeDebugMod.UI
             }
             ModState.ForceBypassEventSafety = UiTheme.DrawToggle(ModState.ForceBypassEventSafety, "无视界面强行触发", GUILayout.Height(26f));
             GUILayout.EndHorizontal();
+            GUILayout.Space(3f);
+            bool nextAutoHideTab2 = UiTheme.DrawToggle(ModState.AutoHideMenuDuringStory, "剧情时隐藏控制台(结束自动恢复)", GUILayout.Height(26f));
+            if (nextAutoHideTab2 != ModState.AutoHideMenuDuringStory)
+            {
+                ModState.AutoHideMenuDuringStory = nextAutoHideTab2;
+                ModState.SetStatus($"剧情时隐藏控制台(结束自动恢复) 已{(nextAutoHideTab2 ? "开启" : "关闭")}（已保存配置）", source: "剧情");
+            }
             GUILayout.Space(3f);
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("重建搜索索引(含DLC)", UiTheme.CompactButtonStyle, GUILayout.Height(24f)))
@@ -769,8 +940,7 @@ namespace StudentAgeDebugMod.UI
                 return;
             }
 
-            float masterW = 304f;
-            float detailW = Mathf.Max(300f, totalW - masterW - 6f);
+            UiTheme.ComputeSplitWidths(totalW, 240f, 320f, out float masterW, out float detailW);
 
             GUILayout.BeginHorizontal(GUILayout.Width(totalW), GUILayout.ExpandHeight(true));
 
@@ -783,10 +953,12 @@ namespace StudentAgeDebugMod.UI
             GUILayout.EndHorizontal();
 
             GUILayout.Space(3f);
-            if (_tab3SubMode == 0) DrawTab3AttrMasterList();
-            else if (_tab3SubMode == 1) DrawTab3StateMasterList();
-            else DrawTab3IncMasterList();
+            if (_tab3SubMode == 0) DrawTab3AttrMasterList(masterW);
+            else if (_tab3SubMode == 1) DrawTab3StateMasterList(masterW);
+            else DrawTab3IncMasterList(masterW);
             GUILayout.EndVertical();
+
+            UiTheme.DrawVerticalSplitter("split_tab3", totalW, 240f, 320f, masterW);
 
             // 右栏：固定详情调控工作台 + HUD 5 项显示配置
             GUILayout.BeginVertical(UiTheme.BoxStyle, GUILayout.Width(detailW), GUILayout.ExpandHeight(true));
@@ -829,7 +1001,7 @@ namespace StudentAgeDebugMod.UI
             if (target == 1) _stateListDirty = true;
         }
 
-        private void DrawTab3AttrMasterList()
+        private void DrawTab3AttrMasterList(float masterW)
         {
             Role role = GameActions.GetMainRole();
             if (role == null || Cfg.PersonAttrCfgMap == null) return;
@@ -876,13 +1048,16 @@ namespace StudentAgeDebugMod.UI
             GUILayout.Label($"<color=#6E6054>共匹配 {matchedIds.Count} 项属性</color>", UiTheme.SmallLabelStyle);
 
             _attrMasterScroll = GUILayout.BeginScrollView(_attrMasterScroll, false, false, GUIStyle.none, GUI.skin.verticalScrollbar, GUILayout.ExpandHeight(true));
+            float attrMaxW = Mathf.Max(80f, masterW - 44f);
             for (int i = 0; i < matchedIds.Count; i++)
             {
                 int aid = matchedIds[i];
                 string name = GameActions.GetAttrName(aid);
                 bool sel = (_selectedAttrId == aid);
                 float cur = role.GetAttr(aid);
-                if (GUILayout.Button($"[{aid}] {name}   ({cur:F1})", sel ? UiTheme.CompactActiveTabStyle : UiTheme.CompactButtonStyle, GUILayout.Height(26f)))
+                GUIStyle btnStyle = sel ? UiTheme.CompactActiveTabStyle : UiTheme.CompactButtonStyle;
+                string fitted = UiTheme.TruncateToWidth($"[{aid}] {name}   ({cur:F1})", btnStyle, attrMaxW);
+                if (GUILayout.Button(fitted, btnStyle, GUILayout.Height(26f)))
                 {
                     _selectedAttrId = aid;
                 }
@@ -939,7 +1114,7 @@ namespace StudentAgeDebugMod.UI
             GUILayout.EndVertical();
         }
 
-        private void DrawTab3StateMasterList()
+        private void DrawTab3StateMasterList(float masterW)
         {
             Role role = GameActions.GetMainRole();
             if (role == null || Cfg.PersonStateCfgMap == null) return;
@@ -1000,6 +1175,7 @@ namespace StudentAgeDebugMod.UI
 
             // Tier 4: 列表本体
             _stateMasterScroll = GUILayout.BeginScrollView(_stateMasterScroll, false, false, GUIStyle.none, GUI.skin.verticalScrollbar, GUILayout.ExpandHeight(true));
+            float stateMaxW = Mathf.Max(80f, masterW - 44f);
 
             GUILayout.Label($"<color=#1F7A48>■ 当前已生效 ({activeCnt})</color>", UiTheme.SmallLabelStyle);
             if (activeCnt > 0)
@@ -1017,7 +1193,9 @@ namespace StudentAgeDebugMod.UI
                     }
                     string rStr = sd.restRound < 0 ? "永久" : $"{sd.restRound}回";
                     bool sel = (_selectedStateId == sd.id);
-                    if (GUILayout.Button($"★ [{sd.id}] {sname} ({rStr})", sel ? UiTheme.CompactActiveTabStyle : UiTheme.CompactGreenButtonStyle, GUILayout.Height(26f)))
+                    GUIStyle btnStyle = sel ? UiTheme.CompactActiveTabStyle : UiTheme.CompactGreenButtonStyle;
+                    string fitted = UiTheme.TruncateToWidth($"★ [{sd.id}] {sname} ({rStr})", btnStyle, stateMaxW);
+                    if (GUILayout.Button(fitted, btnStyle, GUILayout.Height(26f)))
                         _selectedStateId = sd.id;
                     GUILayout.Space(2f);
                 }
@@ -1039,7 +1217,9 @@ namespace StudentAgeDebugMod.UI
                     bool isActive = role.HasState(sc.id);
                     bool sel = (_selectedStateId == sc.id);
                     string tag = isActive ? " ✓" : "";
-                    if (GUILayout.Button($"[{sc.id}] {sc.name}{tag}", sel ? UiTheme.CompactActiveTabStyle : UiTheme.CompactButtonStyle, GUILayout.Height(26f)))
+                    GUIStyle btnStyle = sel ? UiTheme.CompactActiveTabStyle : UiTheme.CompactButtonStyle;
+                    string fitted = UiTheme.TruncateToWidth($"[{sc.id}] {sc.name}{tag}", btnStyle, stateMaxW);
+                    if (GUILayout.Button(fitted, btnStyle, GUILayout.Height(26f)))
                         _selectedStateId = sc.id;
                     GUILayout.Space(2f);
                 }
@@ -1118,7 +1298,7 @@ namespace StudentAgeDebugMod.UI
             }
         }
 
-        private void DrawTab3IncMasterList()
+        private void DrawTab3IncMasterList(float masterW)
         {
             (int id, string name)[] quickAttrs = { (-1, "全"), (1, "智"), (2, "情"), (4, "体"), (30, "钱"), (300, "压"), (302, "效") };
             GUILayout.BeginHorizontal();
@@ -1162,6 +1342,7 @@ namespace StudentAgeDebugMod.UI
 
             // Tier 4: 列表本体
             _incMasterScroll = GUILayout.BeginScrollView(_incMasterScroll, false, false, GUIStyle.none, GUI.skin.verticalScrollbar, GUILayout.ExpandHeight(true));
+            float incMaxW = Mathf.Max(80f, masterW - 44f);
             int shown = 0;
             for (int i = 0; i < _incCachedList.Count; i++)
             {
@@ -1173,8 +1354,10 @@ namespace StudentAgeDebugMod.UI
                 }
                 if (++shown > 120) break;
                 bool sel = (_selectedIncUid == info.Uid);
-                string tagShort = GameActions.Truncate(GameActions.StripRichText(info.Tag), 11);
-                if (GUILayout.Button($"[{info.TargetId}] {tagShort} ({info.SelfValue:0.##})", sel ? UiTheme.CompactActiveTabStyle : UiTheme.CompactButtonStyle, GUILayout.Height(26f)))
+                GUIStyle btnStyle = sel ? UiTheme.CompactActiveTabStyle : UiTheme.CompactButtonStyle;
+                string fullTag = $"[{info.TargetId}] {GameActions.StripRichText(info.Tag)} ({info.SelfValue:0.##})";
+                string fitted = UiTheme.TruncateToWidth(fullTag, btnStyle, incMaxW);
+                if (GUILayout.Button(fitted, btnStyle, GUILayout.Height(26f)))
                     _selectedIncUid = info.Uid;
                 GUILayout.Space(2f);
             }

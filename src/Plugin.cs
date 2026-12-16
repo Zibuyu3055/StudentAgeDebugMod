@@ -47,9 +47,36 @@ namespace StudentAgeDebugMod
                 1.0f,
                 "界面缩放倍率（支持 1.0 / 1.15 / 1.3）");
 
+            ModState.AutoHideMenuDuringStoryConfig = Config.Bind(
+                "UI",
+                "AutoHideMenuDuringStory",
+                true,
+                "对话/剧情/CG/热线进行时是否自动隐藏主控制台，并在彻底结束后自动恢复弹出（默认开启）");
+
+            ModState.CustomWindowWidthConfig = Config.Bind(
+                "UI",
+                "CustomWindowWidth",
+                ModState.DefaultWindowWidth,
+                "主控制台自定义基准宽度（逻辑像素，默认 1040）");
+
+            ModState.CustomWindowHeightConfig = Config.Bind(
+                "UI",
+                "CustomWindowHeight",
+                ModState.DefaultWindowHeight,
+                "主控制台自定义基准高度（逻辑像素，默认 720）");
+
+            ModState.MiddlePaneRatioConfig = Config.Bind(
+                "UI",
+                "MiddlePaneRatio",
+                ModState.DefaultMiddlePaneRatio,
+                "中栏与右栏宽度分配比例（0.20 ~ 0.72，默认 0.36）");
+
+            ModState.LoadLayoutFromConfig();
             ModState.SandboxEnabled = ModState.DefaultSandboxOnStart.Value;
             ModState.ShowMonitorHud = ModState.ShowHudOnStart.Value;
             ModState.ShowMainMenu = false;
+            ModState.WasMenuOpenBeforeStory = false;
+            ModState.StoryEndIdleTimer = 0f;
 
             ModPatchCoordinator.InstallBootstrapPatch();
             DebugModRunner.EnsureAlive();
@@ -75,6 +102,8 @@ namespace StudentAgeDebugMod
         private bool _loggedAlive;
         private int _lastMenuToggleFrame = -1;
         private int _lastHudToggleFrame = -1;
+        private bool _wasInStoryLastFrame;
+        private bool _manualOverrideDuringStory;
 
         public static void EnsureAlive()
         {
@@ -129,6 +158,9 @@ namespace StudentAgeDebugMod
                     ModState.Log?.LogInfo($"[热键] 监控浮窗 -> {(ModState.ShowMonitorHud ? "显示" : "隐藏")}");
                 }
             });
+
+            // 剧情/对话自动隐藏 + 结束 0.3s 稳态回弹状态机
+            ModSelfCheck.SafeRun("状态机:剧情显隐", TickStoryMenuAutoHide);
 
             // CG 预览激活态：左键/右键点击屏幕或按 Esc 直接安全关闭 CGView
             ModSelfCheck.SafeRun("热键:CG预览关闭", HandleActiveCgPreviewClose);
@@ -230,6 +262,137 @@ namespace StudentAgeDebugMod
             return false;
         }
 
+        public static void ForceReleaseInputBlocker()
+        {
+            try
+            {
+                _instance?._inputBlocker?.ForceReset();
+            }
+            catch { }
+        }
+
+        public static void SyncInputBlockerImmediate()
+        {
+            try
+            {
+                if (_instance == null || _instance._inputBlocker == null || _instance._mainMenu == null || _instance._monitorHud == null)
+                    return;
+                _instance._inputBlocker.SyncBlockers(
+                    ModState.ShowMainMenu,
+                    _instance._mainMenu.GetEffectiveBlockerRect(),
+                    ModState.ShowMonitorHud,
+                    _instance._monitorHud.WindowRect,
+                    ModState.UiScale);
+                if (!ModState.ShowMainMenu)
+                    _instance._inputBlocker.ReleaseKeyboardLock();
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 触发或进入剧情/对话/CG/热线时调用：开启「剧情时隐藏控制台」且当前控制台处于打开态时，
+        /// 记录 WasMenuOpenBeforeStory = true 并立即隐藏主控制台、释放 InputBlocker，确保不挡对话点击。
+        /// </summary>
+        public static void NotifyStoryAutoHideIfNeeded()
+        {
+            try
+            {
+                if (!ModState.AutoHideMenuDuringStory) return;
+                ModState.StoryEndIdleTimer = 0f;
+                if (_instance != null) _instance._manualOverrideDuringStory = false;
+
+                if (ModState.ShowMainMenu)
+                {
+                    ModState.WasMenuOpenBeforeStory = true;
+                    ModState.ShowMainMenu = false;
+                    SyncInputBlockerImmediate();
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 玩家主动手动切换主控制台显隐（按 F9 或点窗口 ×）时调用：
+        /// 立即清零 WasMenuOpenBeforeStory，若正在剧情中则标记手动覆盖，防止状态机干预玩家操作。
+        /// </summary>
+        public static void NotifyManualMenuOverride()
+        {
+            ModState.WasMenuOpenBeforeStory = false;
+            ModState.StoryEndIdleTimer = 0f;
+            if (_instance != null && GameActions.IsStoryOrModalActive())
+            {
+                _instance._manualOverrideDuringStory = true;
+            }
+        }
+
+        private void TickStoryMenuAutoHide()
+        {
+            if (!GameActions.IsInGame())
+            {
+                ModState.WasMenuOpenBeforeStory = false;
+                ModState.StoryEndIdleTimer = 0f;
+                _wasInStoryLastFrame = false;
+                _manualOverrideDuringStory = false;
+                return;
+            }
+
+            if (!ModState.AutoHideMenuDuringStory)
+            {
+                ModState.WasMenuOpenBeforeStory = false;
+                ModState.StoryEndIdleTimer = 0f;
+                _wasInStoryLastFrame = GameActions.IsStoryOrModalActive();
+                _manualOverrideDuringStory = false;
+                return;
+            }
+
+            bool inStory = GameActions.IsStoryOrModalActive();
+
+            if (inStory)
+            {
+                ModState.StoryEndIdleTimer = 0f;
+                // 刚进入新剧情/对话段时解除上一轮手动覆盖并自动隐藏已打开的控制台
+                if (!_wasInStoryLastFrame)
+                {
+                    _manualOverrideDuringStory = false;
+                    if (ModState.ShowMainMenu)
+                    {
+                        ModState.WasMenuOpenBeforeStory = true;
+                        ModState.ShowMainMenu = false;
+                        SyncInputBlockerImmediate();
+                    }
+                }
+                else if (!_manualOverrideDuringStory && ModState.ShowMainMenu)
+                {
+                    // 非玩家手动覆盖且处于剧情中，同步隐藏
+                    ModState.WasMenuOpenBeforeStory = true;
+                    ModState.ShowMainMenu = false;
+                    SyncInputBlockerImmediate();
+                }
+            }
+            else
+            {
+                _manualOverrideDuringStory = false;
+                if (ModState.WasMenuOpenBeforeStory)
+                {
+                    // 彻底退出对话/演出并回到自由态后累计 0.3s 防抖（防多段连续事件切换闪烁）
+                    ModState.StoryEndIdleTimer += Time.unscaledDeltaTime;
+                    if (ModState.StoryEndIdleTimer >= 0.3f)
+                    {
+                        ModState.WasMenuOpenBeforeStory = false;
+                        ModState.StoryEndIdleTimer = 0f;
+                        ModState.ShowMainMenu = true;
+                        SyncInputBlockerImmediate();
+                    }
+                }
+                else
+                {
+                    ModState.StoryEndIdleTimer = 0f;
+                }
+            }
+
+            _wasInStoryLastFrame = inStory;
+        }
+
         private void LateUpdate()
         {
             ModSelfCheck.SafeRun("LateUpdate:同步防穿透层", () =>
@@ -238,7 +401,7 @@ namespace StudentAgeDebugMod
                 {
                     _inputBlocker.SyncBlockers(
                         ModState.ShowMainMenu,
-                        _mainMenu.WindowRect,
+                        _mainMenu.GetEffectiveBlockerRect(),
                         ModState.ShowMonitorHud,
                         _monitorHud.WindowRect,
                         ModState.UiScale);
@@ -297,6 +460,17 @@ namespace StudentAgeDebugMod
                 GUI.matrix = prevMatrix;
             }
 
+            // 若拖拽窗口边缘或分栏线改变了窗口尺寸，即时同步防穿透层，避免 1 帧滞后穿透
+            if (ModState.ShowMainMenu && _inputBlocker != null && _mainMenu != null && _monitorHud != null)
+            {
+                _inputBlocker.SyncBlockers(
+                    ModState.ShowMainMenu,
+                    _mainMenu.GetEffectiveBlockerRect(),
+                    ModState.ShowMonitorHud,
+                    _monitorHud.WindowRect,
+                    scale);
+            }
+
             string focused = GUI.GetNameOfFocusedControl();
             bool textInputFocused = ModState.ShowMainMenu && !string.IsNullOrEmpty(focused) && focused.StartsWith("Input_", StringComparison.Ordinal);
             _inputBlocker?.SyncKeyboardFocus(textInputFocused);
@@ -305,10 +479,12 @@ namespace StudentAgeDebugMod
         private void ToggleMainMenu()
         {
             ModState.ShowMainMenu = !ModState.ShowMainMenu;
+            NotifyManualMenuOverride();
             if (!ModState.ShowMainMenu)
             {
                 _inputBlocker?.ReleaseKeyboardLock();
             }
+            SyncInputBlockerImmediate();
             ModState.Log?.LogInfo($"[热键] 主菜单 -> {(ModState.ShowMainMenu ? "显示" : "隐藏")}");
         }
 

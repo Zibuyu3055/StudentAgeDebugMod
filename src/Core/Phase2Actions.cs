@@ -368,9 +368,16 @@ namespace StudentAgeDebugMod.Core
                 ModState.SetStatus("安全拦截: " + reason, isError: true, source: "伙伴");
                 return;
             }
-            ModState.ShowMainMenu = false;
-            Singleton<CommonEvtMgr>.Ins.ShowEvent(evtId, 1f, () => { });
-            ModState.SetStatus($"已触发 {GameActions.GetNpcName(npcId)} 专属事件 [{evtId}]", source: "伙伴");
+            try
+            {
+                DebugModRunner.NotifyStoryAutoHideIfNeeded();
+                Singleton<CommonEvtMgr>.Ins.ShowEvent(evtId, 1f, () => { });
+                ModState.SetStatus($"已触发 {GameActions.GetNpcName(npcId)} 专属事件 [{evtId}]", source: "伙伴");
+            }
+            catch (Exception ex)
+            {
+                ModState.SetStatus($"触发专属事件 [{evtId}] 失败: {ex.Message}", isError: true, source: "伙伴");
+            }
         }
 
         /// <summary>
@@ -406,13 +413,22 @@ namespace StudentAgeDebugMod.Core
                     tel.AddPhone(targetNpcId);
                 }
 
-                ModState.ShowMainMenu = false;
+                DebugModRunner.NotifyStoryAutoHideIfNeeded();
                 if (ec.type == 71)
                 {
-                    // 来电热线：注入 phoneEvtId 后走原生接听接口 RecieveTelephone()
+                    // 来电热线：注入 phoneEvtId 后走原生接听接口 RecieveTelephone()；异常时兜底清零避免存档残留死电话气泡
                     tel.phoneEvtId = evtId;
                     EventMgr.Send(14002);
-                    tel.RecieveTelephone();
+                    try
+                    {
+                        tel.RecieveTelephone();
+                    }
+                    catch
+                    {
+                        tel.phoneEvtId = 0;
+                        EventMgr.Send(14002);
+                        throw;
+                    }
                     ModState.SetStatus($"已模拟接听来电热线 [{evtId}] {ec.title}", source: "热线");
                 }
                 else
@@ -422,7 +438,16 @@ namespace StudentAgeDebugMod.Core
                     {
                         pData.evtId = evtId;
                         EventMgr.Send(14001);
-                        tel.TelephoneSomebody(targetNpcId);
+                        try
+                        {
+                            tel.TelephoneSomebody(targetNpcId);
+                        }
+                        catch
+                        {
+                            pData.evtId = 0;
+                            EventMgr.Send(14001);
+                            throw;
+                        }
                         ModState.SetStatus($"已模拟拨打 {GameActions.GetNpcName(targetNpcId)} 热线 [{evtId}] {ec.title}", source: "热线");
                     }
                     else

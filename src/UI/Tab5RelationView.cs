@@ -38,6 +38,9 @@ namespace StudentAgeDebugMod.UI
         private string _assignNpcSearch = "";
         private Vector2 _radarMasterScroll;
         private Vector2 _radarDetailScroll;
+        private GUIStyle _presentNpcNormalStyle;
+        private GUIStyle _presentNpcHoverStyle;
+        private Texture2D _presentNpcHoverTex;
 
         public void Draw(float totalW)
         {
@@ -49,8 +52,7 @@ namespace StudentAgeDebugMod.UI
                 return;
             }
 
-            float masterW = 240f;
-            float detailW = Mathf.Max(360f, totalW - masterW - 6f);
+            UiTheme.ComputeSplitWidths(totalW, 210f, 340f, out float masterW, out float detailW);
 
             GUILayout.BeginHorizontal(GUILayout.Width(totalW), GUILayout.ExpandHeight(true));
 
@@ -68,10 +70,12 @@ namespace StudentAgeDebugMod.UI
             else DrawNpcMasterList();
             GUILayout.EndVertical();
 
+            UiTheme.DrawVerticalSplitter("split_tab5", totalW, 210f, 340f, masterW);
+
             // 右栏：固定详情与操作工作台
             GUILayout.BeginVertical(UiTheme.BoxStyle, GUILayout.Width(detailW), GUILayout.ExpandHeight(true));
             if (_showMapRadarMode) DrawRadarDetailWorkbench();
-            else DrawNpcDetailWorkbench();
+            else DrawNpcDetailWorkbench(detailW);
             GUILayout.EndVertical();
 
             GUILayout.EndHorizontal();
@@ -142,7 +146,7 @@ namespace StudentAgeDebugMod.UI
             GUILayout.EndScrollView();
         }
 
-        private void DrawNpcDetailWorkbench()
+        private void DrawNpcDetailWorkbench(float detailW)
         {
             LoveData love = Singleton<RoleMgr>.Ins.GetLoveData();
 
@@ -224,7 +228,8 @@ namespace StudentAgeDebugMod.UI
                     NpcRelatedEventEntry entry = _selectedNpcEvents[e];
                     EvtCfg ec = entry.Cfg;
                     string rawTitle = !string.IsNullOrEmpty(ec.title) ? ec.title : ec.desc;
-                    string title = GameActions.Truncate(GameActions.StripRichText(rawTitle), 20);
+                    float evtTitleMaxW = Mathf.Max(140f, detailW - 280f);
+                    string title = UiTheme.TruncateToWidth(GameActions.StripRichText(rawTitle), UiTheme.SmallLabelStyle, evtTitleMaxW);
 
                     if (!string.IsNullOrWhiteSpace(_evtFilter))
                     {
@@ -383,12 +388,12 @@ namespace StudentAgeDebugMod.UI
             GUILayout.EndHorizontal();
             GUILayout.EndVertical();
 
-            // 2. 当前选中地点在场 NPC 展示
+            // 2. 当前选中地点在场 NPC 展示（悬停显示 "- [ID] 名字" 并可点击直接移出当前地点）
             List<int> npcs = grouped.TryGetValue(_selectedMapId, out List<int> list) ? list : null;
             int cnt = npcs != null ? npcs.Count : 0;
 
             GUILayout.Space(6f);
-            GUILayout.Label($"地点详情：[{_selectedMapId}] {curMapName}（当前在场 {cnt} 人）", UiTheme.HeaderLabelStyle);
+            GUILayout.Label($"地点详情：[{_selectedMapId}] {curMapName}（当前在场 {cnt} 人，悬停点击可移出）", UiTheme.HeaderLabelStyle);
             GUILayout.BeginVertical(UiTheme.BoxStyle);
             if (cnt == 0)
             {
@@ -396,7 +401,9 @@ namespace StudentAgeDebugMod.UI
             }
             else
             {
+                EnsurePresentNpcStyles();
                 const int badgeCols = 3;
+                int pendingRemoveNpcId = -1;
                 for (int n = 0; n < cnt; n += badgeCols)
                 {
                     GUILayout.BeginHorizontal();
@@ -408,11 +415,25 @@ namespace StudentAgeDebugMod.UI
                         bool hasEvt = r != null && (r.taskEvtId > 0 || r.socialEvtId > 0 || r.loveSocialEvtId > 0);
                         string star = hasEvt ? "★" : "";
                         string npcName = GameActions.GetNpcName(nid);
-                        GUILayout.Label($"<color=#236B9E>{star}[{nid}] {npcName}</color>", UiTheme.SmallLabelStyle);
+
+                        Rect cellRect = GUILayoutUtility.GetRect(GUIContent.none, _presentNpcNormalStyle, GUILayout.ExpandWidth(true), GUILayout.Height(24f));
+                        bool isHover = Event.current != null && cellRect.Contains(Event.current.mousePosition);
+                        string labelText = isHover ? $"- {star}[{nid}] {npcName}" : $"{star}[{nid}] {npcName}";
+                        if (GUI.Button(cellRect, labelText, isHover ? _presentNpcHoverStyle : _presentNpcNormalStyle))
+                        {
+                            pendingRemoveNpcId = nid;
+                        }
                     }
                     for (int pad = nEnd - n; pad < badgeCols; pad++)
-                        GUILayout.Label("", UiTheme.SmallLabelStyle);
+                    {
+                        GUILayoutUtility.GetRect(GUIContent.none, _presentNpcNormalStyle, GUILayout.ExpandWidth(true), GUILayout.Height(24f));
+                    }
                     GUILayout.EndHorizontal();
+                }
+
+                if (pendingRemoveNpcId > 0)
+                {
+                    Phase3Actions.RemoveRoleFromMap(pendingRemoveNpcId, _selectedMapId);
                 }
             }
             GUILayout.EndVertical();
@@ -466,6 +487,53 @@ namespace StudentAgeDebugMod.UI
             GUILayout.EndVertical();
 
             GUILayout.EndScrollView();
+        }
+
+        private void EnsurePresentNpcStyles()
+        {
+            if (_presentNpcHoverTex == null)
+            {
+                _presentNpcHoverTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+                _presentNpcHoverTex.hideFlags = HideFlags.HideAndDontSave;
+                _presentNpcHoverTex.SetPixel(0, 0, new Color(0.965f, 0.865f, 0.85f, 0.96f));
+                _presentNpcHoverTex.Apply();
+            }
+
+            if (_presentNpcNormalStyle == null)
+            {
+                Color blueText = new Color(0x23 / 255f, 0x6B / 255f, 0x9E / 255f, 1f);
+                Color redText = new Color(0xB8 / 255f, 0x32 / 255f, 0x27 / 255f, 1f);
+
+                _presentNpcNormalStyle = new GUIStyle(UiTheme.SmallLabelStyle)
+                {
+                    alignment = TextAnchor.MiddleLeft,
+                    wordWrap = false,
+                    clipping = TextClipping.Clip,
+                    padding = new RectOffset(6, 6, 2, 2),
+                    margin = new RectOffset(2, 2, 1, 1)
+                };
+                _presentNpcNormalStyle.normal.background = null;
+                _presentNpcNormalStyle.hover.background = null;
+                _presentNpcNormalStyle.active.background = null;
+                _presentNpcNormalStyle.normal.textColor = blueText;
+                _presentNpcNormalStyle.hover.textColor = blueText;
+                _presentNpcNormalStyle.active.textColor = blueText;
+
+                _presentNpcHoverStyle = new GUIStyle(_presentNpcNormalStyle);
+                _presentNpcHoverStyle.normal.background = _presentNpcHoverTex;
+                _presentNpcHoverStyle.hover.background = _presentNpcHoverTex;
+                _presentNpcHoverStyle.active.background = _presentNpcHoverTex;
+                _presentNpcHoverStyle.normal.textColor = redText;
+                _presentNpcHoverStyle.hover.textColor = redText;
+                _presentNpcHoverStyle.active.textColor = redText;
+            }
+
+            Font f = UiTheme.SmallLabelStyle != null ? UiTheme.SmallLabelStyle.font : null;
+            if (f != null && _presentNpcNormalStyle.font != f)
+            {
+                _presentNpcNormalStyle.font = f;
+                _presentNpcHoverStyle.font = f;
+            }
         }
     }
 }
